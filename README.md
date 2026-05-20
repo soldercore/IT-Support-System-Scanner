@@ -1,4 +1,4 @@
-# Sagene Data IT Support System Scanner
+# IT Support System Scanner
 
 > Read-only Windows system scanner for quick first-line troubleshooting, support documentation, and device health checks.
 
