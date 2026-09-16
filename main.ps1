@@ -1,23 +1,24 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Sagene Data IT Support System Scanner
+    IT Support System Scanner by Hammad Mir.
 
 .DESCRIPTION
-    Read-only Windows support scanner for IT consultants.
-    Supports GUI mode, CLI mode, TXT/HTML/JSON export, anonymized export, health scoring,
-    self-test, and structured support findings.
+    Local Windows diagnostics and support reporting tool.
+    Supports GUI and CLI operation, TXT/HTML/JSON export, privacy-safe export, health scoring,
+    data-coverage reporting, self-test, and structured support findings.
 
 .EXAMPLES
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File .\SageneData-SystemScanner.ps1
+    powershell.exe -NoProfile -STA -File .\main.ps1
 
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\SageneData-SystemScanner.ps1 -NoGui -ExportDirectory .\reports -Formats TXT,HTML,JSON -Anonymized
+    powershell.exe -NoProfile -File .\main.ps1 -NoGui -ExportDirectory .\reports -Formats TXT,HTML,JSON -Anonymized
 
 .NOTES
-    - Read-only
+    - Diagnostic/read-only with respect to Windows system configuration
     - No external network calls
-    - No system changes
-    - Best results when run as Administrator
+    - Report files and clipboard content are written only through explicit user actions
+    - Best data coverage when run as Administrator
+    - Privacy-safe exports are data-minimized and redacted, but should still be reviewed before sharing
 #>
 
 [CmdletBinding()]
@@ -29,6 +30,7 @@ param(
     [ValidateSet("TXT", "HTML", "JSON")]
     [string[]]$Formats = @("TXT"),
 
+    [Alias("SafeShare")]
     [switch]$Anonymized,
 
     [switch]$SelfTest
@@ -47,7 +49,6 @@ if ($Script:UseGui -and [System.Threading.Thread]::CurrentThread.GetApartmentSta
     $exe = if ($PSVersionTable.PSEdition -eq "Core") { "pwsh.exe" } else { "powershell.exe" }
     $arguments = @(
         "-NoProfile",
-        "-ExecutionPolicy", "Bypass",
         "-STA",
         "-File", "`"$PSCommandPath`""
     )
@@ -78,16 +79,17 @@ public static class NativeMethods {
 # ============================================================
 
 $Script:ScannerConfig = [ordered]@{
-    ProductName          = "Sagene Data IT Support System Scanner"
-    Vendor               = "Sagene Data"
-    Version              = "4.2.0-ascii-safe"
+    ProductName          = "IT Support System Scanner"
+    Author               = "Hammad Mir"
+    Version              = "5.0.0"
     EventLookbackDays    = 3
     MaxEvents            = 20
     DiskWarningPercent   = 20
     DiskCriticalPercent  = 10
     UptimeWarningHours   = 168
     UpdateWarningDays    = 45
-    OutputBaseName       = "SageneData-SystemReport"
+    OutputBaseName       = "IT-Support-System-Report"
+    RunStamp             = Get-Date -Format "yyyyMMdd-HHmmss"
     ImportantServices    = @(
         @{ Name = "EventLog"; Critical = $true;  Label = "Windows Event Log" },
         @{ Name = "Winmgmt"; Critical = $true;  Label = "Windows Management Instrumentation" },
@@ -215,15 +217,25 @@ function Get-OverallStatus {
 function Get-HealthScore {
     param([object[]]$Checks)
 
-    if ($Checks.Count -eq 0) { return 0 }
+    $healthChecks = @($Checks | Where-Object { $_.Category -ne "Privilege" -and $_.Status -ne "UNKNOWN" })
+    if ($healthChecks.Count -eq 0) { return 100 }
 
     $score = 100
-    $score -= (@($Checks | Where-Object Status -eq "CRITICAL").Count * 25)
-    $score -= (@($Checks | Where-Object Status -eq "WARNING").Count * 10)
-    $score -= (@($Checks | Where-Object Status -eq "UNKNOWN").Count * 4)
+    $score -= (@($healthChecks | Where-Object Status -eq "CRITICAL").Count * 25)
+    $score -= (@($healthChecks | Where-Object Status -eq "WARNING").Count * 10)
 
     if ($score -lt 0) { return 0 }
     return $score
+}
+
+function Get-CoveragePercent {
+    param([object[]]$Checks)
+
+    $coverageChecks = @($Checks | Where-Object { $_.Category -ne "Privilege" })
+    if ($coverageChecks.Count -eq 0) { return 100 }
+
+    $known = @($coverageChecks | Where-Object { $_.Status -ne "UNKNOWN" }).Count
+    return [math]::Round(($known / $coverageChecks.Count) * 100, 0)
 }
 
 function Get-StatusPrefix {
@@ -266,36 +278,160 @@ function Protect-ReportText {
 
     $result = $Text
 
-    $sensitiveValues = @(
+    $sensitiveValues = [System.Collections.Generic.List[string]]::new()
+    foreach ($value in @(
         $Report.Meta.ComputerName,
         $Report.Meta.UserName,
         $Report.Meta.UserDomain,
         $Report.Meta.Domain
-    ) | Where-Object { $null -ne $_ -and [string]$_ -ne "" } | Select-Object -Unique
-
-    foreach ($value in $sensitiveValues) {
-        $escaped = [regex]::Escape([string]$value)
-        $result = $result -replace $escaped, "[ANONYMIZED]"
+    )) {
+        if ($null -ne $value -and -not [string]::IsNullOrWhiteSpace([string]$value)) {
+            [void]$sensitiveValues.Add([string]$value)
+        }
     }
 
-    $result = $result -replace '\b(?:\d{1,3}\.){3}\d{1,3}\b', '[IP-ANONYMIZED]'
-    $result = $result -replace '\b([A-Fa-f0-9]{2}:){5}[A-Fa-f0-9]{2}\b', '[MAC-ANONYMIZED]'
-    $result = $result -replace '\bS-\d-\d+-(\d+-){1,14}\d+\b', '[SID-ANONYMIZED]'
-    $result = $result -replace '\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b', '[GUID-ANONYMIZED]'
+    try {
+        $systemSection = Get-ReportSection -Report $Report -Name "System"
+        foreach ($item in @($systemSection)) {
+            if ($null -ne $item -and $item.PSObject.Properties.Name -contains "BIOSSerial" -and -not [string]::IsNullOrWhiteSpace([string]$item.BIOSSerial)) {
+                [void]$sensitiveValues.Add([string]$item.BIOSSerial)
+            }
+        }
+    }
+    catch { }
+
+    # Remove high-risk free-text patterns before token replacement so user names
+    # inside paths or email addresses do not leave the rest of the identifier behind.
+    $result = $result -replace '(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b', '[EMAIL-REDACTED]'
+    $result = $result -replace '(?i)\b[A-Z]:\\Users\\[^\\\r\n]+', '[USER-PATH-REDACTED]'
+    $result = $result -replace '(?i)\\\\[^\\\s]+\\[^\r\n]+', '[UNC-PATH-REDACTED]'
+    $result = $result -replace '\b(?:\d{1,3}\.){3}\d{1,3}\b', '[IP-REDACTED]'
+    $result = $result -replace '(?<![A-Fa-f0-9:])(?:(?:[A-Fa-f0-9]{1,4}:){2,7}[A-Fa-f0-9]{0,4}|::1)(?![A-Fa-f0-9:])', '[IPV6-REDACTED]'
+    $result = $result -replace '\b(?:[A-Fa-f0-9]{2}[:-]){5}[A-Fa-f0-9]{2}\b', '[MAC-REDACTED]'
+    $result = $result -replace '\bS-\d-\d+-(\d+-){1,14}\d+\b', '[SID-REDACTED]'
+    $result = $result -replace '\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b', '[GUID-REDACTED]'
+
+    $commonIdentifiers = @("SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE", "WORKGROUP")
+    foreach ($value in @($sensitiveValues | Select-Object -Unique)) {
+        if ($value.Length -lt 4 -or $commonIdentifiers -contains $value.ToUpperInvariant()) { continue }
+        $escaped = [regex]::Escape($value)
+        $pattern = "(?<![A-Za-z0-9_.-])$escaped(?![A-Za-z0-9_.-])"
+        $result = [regex]::Replace($result, $pattern, "[REDACTED]", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
 
     return $result
 }
 
-function Get-SageneDataAsciiLogo {
-@"
-  ____                                   ____        _
- / ___|  __ _  __ _  ___ _ __   ___    |  _ \  __ _| |_ __ _
- \___ \ / _` |/ _` |/ _ \ '_ \ / _ \   | | | |/ _` | __/ _` |
-  ___) | (_| | (_| |  __/ | | |  __/   | |_| | (_| | || (_| |
- |____/ \__,_|\__, |\___|_| |_|\___|   |____/ \__,_|\__\__,_|
-              |___/
+function Set-PropertyIfPresent {
+    param(
+        [object]$Object,
+        [string]$Name,
+        [object]$Value
+    )
 
-        SAGENE DATA - IT SUPPORT SYSTEM SCANNER
+    if ($null -ne $Object -and $Object.PSObject.Properties.Name -contains $Name) {
+        $Object.$Name = $Value
+    }
+}
+
+function Get-ReportSection {
+    param(
+        [Parameter(Mandatory)]
+        [object]$Report,
+        [Parameter(Mandatory)]
+        [string]$Name
+    )
+
+    if ($null -eq $Report.Sections) { return $null }
+
+    if ($Report.Sections -is [System.Collections.IDictionary]) {
+        if ($Report.Sections.Contains($Name)) { return $Report.Sections[$Name] }
+        return $null
+    }
+
+    $property = $Report.Sections.PSObject.Properties[$Name]
+    if ($null -eq $property) { return $null }
+    return $property.Value
+}
+
+function Get-ReportSectionNames {
+    param(
+        [Parameter(Mandatory)]
+        [object]$Report
+    )
+
+    if ($null -eq $Report.Sections) { return @() }
+
+    if ($Report.Sections -is [System.Collections.IDictionary]) {
+        return @($Report.Sections.Keys)
+    }
+
+    return @($Report.Sections.PSObject.Properties.Name)
+}
+
+function Get-PrivacySafeReport {
+    param(
+        [Parameter(Mandatory)]
+        [object]$Report
+    )
+
+    $safe = ($Report | ConvertTo-Json -Depth 16) | ConvertFrom-Json
+
+    foreach ($field in @("ComputerName", "UserName", "UserDomain", "Domain", "ReportId")) {
+        Set-PropertyIfPresent -Object $safe.Meta -Name $field -Value "[REDACTED]"
+    }
+
+    foreach ($item in @(Get-ReportSection -Report $safe -Name "System")) {
+        foreach ($field in @("ComputerName", "UserName", "Domain", "BIOSSerial")) {
+            Set-PropertyIfPresent -Object $item -Name $field -Value "[REDACTED]"
+        }
+    }
+
+    foreach ($item in @(Get-ReportSection -Report $safe -Name "Logical Disks")) {
+        Set-PropertyIfPresent -Object $item -Name "Label" -Value "[REDACTED]"
+    }
+
+    foreach ($item in @(Get-ReportSection -Report $safe -Name "Network")) {
+        foreach ($field in @("IPv4", "Gateway", "DNS")) {
+            Set-PropertyIfPresent -Object $item -Name $field -Value "[REDACTED]"
+        }
+    }
+
+    foreach ($item in @(Get-ReportSection -Report $safe -Name "Network Adapters")) {
+        Set-PropertyIfPresent -Object $item -Name "MacAddress" -Value "[REDACTED]"
+    }
+
+    foreach ($item in @(Get-ReportSection -Report $safe -Name "Windows Updates")) {
+        Set-PropertyIfPresent -Object $item -Name "InstalledBy" -Value "[REDACTED]"
+    }
+
+    foreach ($item in @(Get-ReportSection -Report $safe -Name "Device Manager Problems")) {
+        Set-PropertyIfPresent -Object $item -Name "Name" -Value "[REDACTED]"
+        Set-PropertyIfPresent -Object $item -Name "DeviceID" -Value "[REDACTED]"
+    }
+
+    foreach ($item in @(Get-ReportSection -Report $safe -Name "Local Administrators")) {
+        Set-PropertyIfPresent -Object $item -Name "Name" -Value "[REDACTED]"
+    }
+
+    foreach ($sectionName in @("Recent System Events", "Recent Application Events")) {
+        foreach ($item in @(Get-ReportSection -Report $safe -Name $sectionName)) {
+            Set-PropertyIfPresent -Object $item -Name "Message" -Value "[OMITTED IN SAFE-SHARE REPORT]"
+        }
+    }
+
+    return $safe
+}
+
+function Get-HammadMirAsciiLogo {
+@"
+ _   _    _    __  __ __  __    _    ____    __  __ ___ ____
+| | | |  / \  |  \/  |  \/  |  / \  |  _ \  |  \/  |_ _|  _ \
+| |_| | / _ \ | |\/| | |\/| | / _ \ | | | | | |\/| || || |_) |
+|  _  |/ ___ \| |  | | |  | |/ ___ \| |_| | | |  | || ||  _ <
+|_| |_/_/   \_\_|  |_|_|  |_/_/   \_\|____/  |_|  |_|___|_| \_\
+
+                 IT SUPPORT SYSTEM SCANNER
 "@
 }
 
@@ -341,14 +477,14 @@ function Get-OutputPath {
         [switch]$Anonymized
     )
 
-    $suffix = if ($Anonymized) { "-Anonymized" } else { "" }
+    $suffix = if ($Anonymized) { "-SafeShare" } else { "-Raw" }
     $extension = switch ($Format) {
         "TXT"  { "txt" }
         "HTML" { "html" }
         "JSON" { "json" }
     }
 
-    Join-Path $Directory "$($Script:ScannerConfig.OutputBaseName)$suffix.$extension"
+    Join-Path $Directory "$($Script:ScannerConfig.OutputBaseName)-$($Script:ScannerConfig.RunStamp)$suffix.$extension"
 }
 
 # ============================================================
@@ -363,7 +499,7 @@ function Get-SystemScannerReport {
 
     $meta = [ordered]@{
         ProductName       = $Script:ScannerConfig.ProductName
-        Vendor            = $Script:ScannerConfig.Vendor
+        Author            = $Script:ScannerConfig.Author
         Version           = $Script:ScannerConfig.Version
         GeneratedAt       = Get-Date
         ReportId          = [guid]::NewGuid().ToString()
@@ -381,7 +517,7 @@ function Get-SystemScannerReport {
         Add-Check $checks (New-Check -Category "Privilege" -Name "Administrator rights" -Status "OK" -Details "Scanner is running with Administrator rights.")
     }
     else {
-        Add-Check $checks (New-Check -Category "Privilege" -Name "Administrator rights" -Status "WARNING" -Details "Scanner is not running with Administrator rights." -Recommendation "Run as Administrator for complete BitLocker, device, security and event data.")
+        Add-Check $checks (New-Check -Category "Privilege" -Name "Administrator rights" -Status "INFO" -Details "Scanner is not running with Administrator rights." -Recommendation "Run as Administrator for more complete BitLocker, device, security and event data.")
     }
 
     $sections["System"] = Invoke-SafeSection -Name "System" -Checks $checks -Script {
@@ -692,14 +828,14 @@ function Get-SystemScannerReport {
             $days = (New-TimeSpan -Start $latest.InstalledOn -End (Get-Date)).TotalDays
 
             if ($days -gt $Script:ScannerConfig.UpdateWarningDays) {
-                Add-Check $checks (New-Check -Category "Updates" -Name "Latest installed update" -Status "WARNING" -Details "Latest hotfix appears older than $($Script:ScannerConfig.UpdateWarningDays) days: $($latest.HotFixID), $($latest.InstalledOn)." -Recommendation "Check Windows Update or management platform.")
+                Add-Check $checks (New-Check -Category "Updates" -Name "Latest reported hotfix" -Status "WARNING" -Details "Newest entry returned by Get-HotFix is older than $($Script:ScannerConfig.UpdateWarningDays) days: $($latest.HotFixID), $($latest.InstalledOn)." -Recommendation "Check Windows Update or the management platform. Get-HotFix does not represent every Windows update source.")
             }
             else {
-                Add-Check $checks (New-Check -Category "Updates" -Name "Latest installed update" -Status "OK" -Details "Recent hotfix found: $($latest.HotFixID), $($latest.InstalledOn).")
+                Add-Check $checks (New-Check -Category "Updates" -Name "Latest reported hotfix" -Status "OK" -Details "Recent Get-HotFix entry found: $($latest.HotFixID), $($latest.InstalledOn).")
             }
         }
         else {
-            Add-Check $checks (New-Check -Category "Updates" -Name "Latest installed update" -Status "UNKNOWN" -Details "Could not determine latest hotfix.")
+            Add-Check $checks (New-Check -Category "Updates" -Name "Latest reported hotfix" -Status "UNKNOWN" -Details "Could not determine the newest Get-HotFix entry.")
         }
 
         $hotfixes | ForEach-Object {
@@ -827,6 +963,7 @@ function Get-SystemScannerReport {
     $checksArray = @($checks)
     $overall = Get-OverallStatus -Checks $checksArray
     $score = Get-HealthScore -Checks $checksArray
+    $coverage = Get-CoveragePercent -Checks $checksArray
 
     $counts = [ordered]@{
         OK       = (@($checksArray | Where-Object Status -eq "OK")).Count
@@ -841,6 +978,7 @@ function Get-SystemScannerReport {
         Meta        = [PSCustomObject]$meta
         Overall     = $overall
         HealthScore = $score
+        CoveragePercent = $coverage
         Counts      = [PSCustomObject]$counts
         Checks      = $checksArray | Sort-Object @{ Expression = { Get-StatusRank $_.Status }; Descending = $true }, Category, Name
         Sections    = $sections
@@ -859,14 +997,20 @@ function Convert-ReportToText {
         [switch]$Anonymized
     )
 
+    $sourceReport = $Report
+    if ($Anonymized) {
+        $Report = Get-PrivacySafeReport -Report $Report
+    }
+
     $lines = [System.Collections.Generic.List[string]]::new()
 
-    [void]$lines.Add((Get-SageneDataAsciiLogo))
+    [void]$lines.Add((Get-HammadMirAsciiLogo))
     [void]$lines.Add("")
     [void]$lines.Add("============================================================")
     [void]$lines.Add(" REPORT")
     [void]$lines.Add("============================================================")
     [void]$lines.Add("Product          : $($Report.Meta.ProductName)")
+    [void]$lines.Add("Author           : $($Report.Meta.Author)")
     [void]$lines.Add("Version          : $($Report.Meta.Version)")
     [void]$lines.Add("Generated        : $($Report.Meta.GeneratedAt)")
     [void]$lines.Add("Report ID        : $($Report.Meta.ReportId)")
@@ -876,13 +1020,15 @@ function Convert-ReportToText {
     [void]$lines.Add("Administrator    : $($Report.Meta.IsAdministrator)")
     [void]$lines.Add("PowerShell       : $($Report.Meta.PowerShellVersion) $($Report.Meta.PowerShellEdition)")
     [void]$lines.Add("Process          : $($Report.Meta.ProcessBitness)")
+    [void]$lines.Add("Privacy mode     : $(if ($Anonymized) { 'SAFE SHARE - review before sharing' } else { 'RAW LOCAL - may contain identifying data' })")
 
     [void]$lines.Add("")
     [void]$lines.Add("============================================================")
     [void]$lines.Add(" HEALTH SUMMARY")
     [void]$lines.Add("============================================================")
     [void]$lines.Add("Overall status   : $($Report.Overall)")
-    [void]$lines.Add("Health score     : $($Report.HealthScore)/100")
+    [void]$lines.Add("Health score     : $($Report.HealthScore)/100 (known checks)")
+    [void]$lines.Add("Check coverage   : $($Report.CoveragePercent)%")
     [void]$lines.Add("Critical         : $($Report.Counts.CRITICAL)")
     [void]$lines.Add("Warnings         : $($Report.Counts.WARNING)")
     [void]$lines.Add("Unknown          : $($Report.Counts.UNKNOWN)")
@@ -904,13 +1050,13 @@ function Convert-ReportToText {
         }
     }
 
-    foreach ($sectionName in $Report.Sections.Keys) {
+    foreach ($sectionName in (Get-ReportSectionNames -Report $Report)) {
         [void]$lines.Add("")
         [void]$lines.Add("============================================================")
         [void]$lines.Add(" $($sectionName.ToUpper())")
         [void]$lines.Add("============================================================")
 
-        $section = $Report.Sections[$sectionName]
+        $section = Get-ReportSection -Report $Report -Name $sectionName
 
         if ($null -eq $section) {
             [void]$lines.Add("No data.")
@@ -942,7 +1088,7 @@ function Convert-ReportToText {
     $text = $lines -join "`r`n"
 
     if ($Anonymized) {
-        $text = Protect-ReportText -Text $text -Report $Report
+        $text = Protect-ReportText -Text $text -Report $sourceReport
     }
 
     return $text
@@ -955,6 +1101,11 @@ function Convert-ReportToHtml {
 
         [switch]$Anonymized
     )
+
+    $sourceReport = $Report
+    if ($Anonymized) {
+        $Report = Get-PrivacySafeReport -Report $Report
+    }
 
     $statusClass = switch ($Report.Overall) {
         "OK"       { "ok" }
@@ -972,8 +1123,8 @@ function Convert-ReportToHtml {
         "<tr><td class='s-$($check.Status.ToLower())'>$status</td><td>$category</td><td>$name</td><td>$details</td><td>$action</td></tr>"
     }
 
-    $sectionBlocks = foreach ($sectionName in $Report.Sections.Keys) {
-        $section = $Report.Sections[$sectionName]
+    $sectionBlocks = foreach ($sectionName in (Get-ReportSectionNames -Report $Report)) {
+        $section = Get-ReportSection -Report $Report -Name $sectionName
         $safeName = [System.Net.WebUtility]::HtmlEncode($sectionName)
 
         if ($null -eq $section) {
@@ -1011,9 +1162,9 @@ function Convert-ReportToHtml {
     $domain = [System.Net.WebUtility]::HtmlEncode($Report.Meta.Domain)
 
     if ($Anonymized) {
-        $computer = "[ANONYMIZED]"
-        $user = "[ANONYMIZED]"
-        $domain = "[ANONYMIZED]"
+        $computer = "[REDACTED]"
+        $user = "[REDACTED]"
+        $domain = "[REDACTED]"
     }
 
     $html = @"
@@ -1021,7 +1172,7 @@ function Convert-ReportToHtml {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Sagene Data System Report</title>
+<title>IT Support System Scanner Report</title>
 <style>
 :root {
     --bg: #070707;
@@ -1120,9 +1271,10 @@ pre { white-space: pre-wrap; padding: 14px 16px; margin: 0; color: var(--text); 
 </head>
 <body>
 <div class="header">
-    <div class="brand">SAGENE DATA</div>
-    <div class="sub">IT Support System Scanner</div>
-    <div class="status $statusClass">STATUS: $($Report.Overall) | SCORE: $($Report.HealthScore)/100</div>
+    <div class="brand">HAMMAD MIR</div>
+    <div class="sub">IT Support System Scanner - $(if ($Anonymized) { 'SAFE-SHARE REPORT - review before sharing' } else { 'RAW LOCAL REPORT - may contain identifying data' })</div>
+    <div class="status $statusClass">STATUS: $($Report.Overall) | SCORE: $($Report.HealthScore)/100 | COVERAGE: $($Report.CoveragePercent)%</div>
+    <div class="sub">Health score uses known checks; coverage reflects how many checks returned usable data.</div>
 </div>
 <main>
     <div class="cards">
@@ -1131,6 +1283,7 @@ pre { white-space: pre-wrap; padding: 14px 16px; margin: 0; color: var(--text); 
         <div class="card"><div class="label">Domain</div><div class="value">$domain</div></div>
         <div class="card"><div class="label">Critical</div><div class="value">$($Report.Counts.CRITICAL)</div></div>
         <div class="card"><div class="label">Warnings</div><div class="value">$($Report.Counts.WARNING)</div></div>
+        <div class="card"><div class="label">Coverage</div><div class="value">$($Report.CoveragePercent)%</div></div>
         <div class="card"><div class="label">Unknown</div><div class="value">$($Report.Counts.UNKNOWN)</div></div>
     </div>
 
@@ -1149,7 +1302,7 @@ pre { white-space: pre-wrap; padding: 14px 16px; margin: 0; color: var(--text); 
 "@
 
     if ($Anonymized) {
-        return Protect-ReportText -Text $html -Report $Report
+        return Protect-ReportText -Text $html -Report $sourceReport
     }
 
     return $html
@@ -1187,7 +1340,8 @@ function Export-SystemScannerReport {
             }
             "JSON" {
                 if ($Anonymized) {
-                    $text = $Report | ConvertTo-Json -Depth 12
+                    $safeReport = Get-PrivacySafeReport -Report $Report
+                    $text = $safeReport | ConvertTo-Json -Depth 12
                     Protect-ReportText -Text $text -Report $Report | Out-File -FilePath $path -Encoding UTF8
                 }
                 else {
@@ -1352,7 +1506,8 @@ if ($Script:UseGui) {
             }
             "JSON" {
                 if ($Anonymized) {
-                    $json = $Report | ConvertTo-Json -Depth 12
+                    $safeReport = Get-PrivacySafeReport -Report $Report
+                    $json = $safeReport | ConvertTo-Json -Depth 12
                     Protect-ReportText -Text $json -Report $Report | Out-File -FilePath $dialog.FileName -Encoding UTF8
                 }
                 else {
@@ -1361,12 +1516,12 @@ if ($Script:UseGui) {
             }
         }
 
-        [System.Windows.Forms.MessageBox]::Show("Report saved:`n$($dialog.FileName)", "Sagene Data Scanner") | Out-Null
+        [System.Windows.Forms.MessageBox]::Show("Report saved:`n$($dialog.FileName)", "IT Support System Scanner") | Out-Null
     }
 
     function Show-SystemScannerGui {
         $form = New-Object System.Windows.Forms.Form
-        $form.Text = "Sagene Data - IT Support System Scanner"
+        $form.Text = "IT Support System Scanner - Hammad Mir"
         $form.Size = New-Object System.Drawing.Size(1240, 860)
         $form.MinimumSize = New-Object System.Drawing.Size(1040, 700)
         $form.StartPosition = "CenterScreen"
@@ -1401,7 +1556,7 @@ if ($Script:UseGui) {
         $root.Controls.Add($header, 0, 0)
 
         $title = New-Object System.Windows.Forms.Label
-        $title.Text = "SAGENE DATA"
+        $title.Text = "HAMMAD MIR"
         $title.ForeColor = [System.Drawing.Color]::FromArgb(235, 245, 255)
         $title.Font = New-Object System.Drawing.Font($monoFontName, 20, [System.Drawing.FontStyle]::Bold)
         $title.AutoSize = $true
@@ -1409,7 +1564,7 @@ if ($Script:UseGui) {
         $header.Controls.Add($title)
 
         $subtitle = New-Object System.Windows.Forms.Label
-        $subtitle.Text = "IKT SUPPORT // SYSTEM TRIAGE // READ-ONLY"
+        $subtitle.Text = "SYSTEM DIAGNOSTICS // RAW LOCAL VIEW // SAFE-SHARE EXPORTS"
         $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(0, 255, 65)
         $subtitle.Font = New-Object System.Drawing.Font($monoFontName, 9, [System.Drawing.FontStyle]::Regular)
         $subtitle.AutoSize = $true
@@ -1422,7 +1577,7 @@ if ($Script:UseGui) {
         $statusLabel.Font = New-Object System.Drawing.Font($monoFontName, 12, [System.Drawing.FontStyle]::Bold)
         $statusLabel.AutoSize = $true
         $statusLabel.Anchor = "Top,Right"
-        $statusLabel.Location = New-Object System.Drawing.Point(870, 32)
+        $statusLabel.Location = New-Object System.Drawing.Point(650, 32)
         $header.Controls.Add($statusLabel)
 
         $bodyPanel = New-Object System.Windows.Forms.Panel
@@ -1476,61 +1631,68 @@ if ($Script:UseGui) {
 
         New-ScannerButton -Text "RESCAN" -X 12 -OnClick {
             $rich.Clear()
-            Append-RichText -Box $rich -Text "Scanning system triage..." -Color ([System.Drawing.Color]::Khaki)
+            Append-RichText -Box $rich -Text "Scanning system diagnostics..." -Color ([System.Drawing.Color]::Khaki)
             $form.Refresh()
 
             $script:CurrentReport = Get-SystemScannerReport
-            $statusLabel.Text = "STATUS: $($script:CurrentReport.Overall) | SCORE: $($script:CurrentReport.HealthScore)/100"
+            $statusLabel.Text = "STATUS: $($script:CurrentReport.Overall) | SCORE: $($script:CurrentReport.HealthScore)/100 | COVERAGE: $($script:CurrentReport.CoveragePercent)%"
             $statusLabel.ForeColor = Get-StatusColor $script:CurrentReport.Overall
             Render-ReportInBox -Box $rich -Report $script:CurrentReport
         } | Out-Null
 
-        New-ScannerButton -Text "TXT" -X 142 -Width 86 -OnClick {
+        New-ScannerButton -Text "RAW TXT" -X 142 -Width 86 -OnClick {
             if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "TXT" }
         } | Out-Null
 
-        New-ScannerButton -Text "HTML" -X 238 -Width 86 -OnClick {
+        New-ScannerButton -Text "RAW HTML" -X 238 -Width 94 -OnClick {
             if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "HTML" }
         } | Out-Null
 
-        New-ScannerButton -Text "JSON" -X 334 -Width 86 -OnClick {
+        New-ScannerButton -Text "RAW JSON" -X 342 -Width 94 -OnClick {
             if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "JSON" }
         } | Out-Null
 
-        New-ScannerButton -Text "ANON TXT" -X 430 -Width 116 -OnClick {
+        New-ScannerButton -Text "SAFE TXT" -X 446 -Width 96 -OnClick {
             if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "TXT" -Anonymized }
         } | Out-Null
 
-        New-ScannerButton -Text "ANON HTML" -X 556 -Width 126 -OnClick {
+        New-ScannerButton -Text "SAFE HTML" -X 552 -Width 106 -OnClick {
             if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "HTML" -Anonymized }
         } | Out-Null
 
-        New-ScannerButton -Text "COPY SUMMARY" -X 692 -Width 150 -OnClick {
+        New-ScannerButton -Text "SAFE JSON" -X 668 -Width 106 -OnClick {
+            if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "JSON" -Anonymized }
+        } | Out-Null
+
+        New-ScannerButton -Text "COPY SAFE" -X 784 -Width 120 -OnClick {
             if ($script:CurrentReport) {
+                $safe = Get-PrivacySafeReport -Report $script:CurrentReport
                 $summary = @()
-                $summary += "Sagene Data System Scanner"
-                $summary += "Status: $($script:CurrentReport.Overall)"
-                $summary += "Health score: $($script:CurrentReport.HealthScore)/100"
-                $summary += "Critical: $($script:CurrentReport.Counts.CRITICAL)"
-                $summary += "Warnings: $($script:CurrentReport.Counts.WARNING)"
-                $summary += "Unknown: $($script:CurrentReport.Counts.UNKNOWN)"
+                $summary += "IT Support System Scanner - Hammad Mir"
+                $summary += "Status: $($safe.Overall)"
+                $summary += "Health score: $($safe.HealthScore)/100"
+                $summary += "Check coverage: $($safe.CoveragePercent)%"
+                $summary += "Critical: $($safe.Counts.CRITICAL)"
+                $summary += "Warnings: $($safe.Counts.WARNING)"
+                $summary += "Unknown: $($safe.Counts.UNKNOWN)"
                 $summary += ""
                 $summary += "Findings:"
-                $summary += $script:CurrentReport.Checks |
+                $summary += $safe.Checks |
                     Where-Object { $_.Status -in @("CRITICAL", "WARNING", "UNKNOWN") } |
                     ForEach-Object { "$(Get-StatusPrefix $_.Status) $($_.Name): $($_.Details)" }
 
-                [System.Windows.Forms.Clipboard]::SetText(($summary -join "`r`n"))
-                [System.Windows.Forms.MessageBox]::Show("Summary copied to clipboard.", "Sagene Data Scanner") | Out-Null
+                $safeSummary = Protect-ReportText -Text ($summary -join "`r`n") -Report $script:CurrentReport
+                [System.Windows.Forms.Clipboard]::SetText($safeSummary)
+                [System.Windows.Forms.MessageBox]::Show("Privacy-safe summary copied to clipboard.", "IT Support System Scanner") | Out-Null
             }
         } | Out-Null
 
         $form.Add_Shown({
-            Append-RichText -Box $rich -Text "Scanning system triage..." -Color ([System.Drawing.Color]::Khaki)
+            Append-RichText -Box $rich -Text "Scanning system diagnostics..." -Color ([System.Drawing.Color]::Khaki)
             $form.Refresh()
 
             $script:CurrentReport = Get-SystemScannerReport
-            $statusLabel.Text = "STATUS: $($script:CurrentReport.Overall) | SCORE: $($script:CurrentReport.HealthScore)/100"
+            $statusLabel.Text = "STATUS: $($script:CurrentReport.Overall) | SCORE: $($script:CurrentReport.HealthScore)/100 | COVERAGE: $($script:CurrentReport.CoveragePercent)%"
             $statusLabel.ForeColor = Get-StatusColor $script:CurrentReport.Overall
             Render-ReportInBox -Box $rich -Report $script:CurrentReport
         })
@@ -1550,6 +1712,10 @@ function Invoke-ScannerSelfTest {
         "New-Check",
         "Add-Check",
         "Invoke-SafeSection",
+        "Get-HealthScore",
+        "Get-CoveragePercent",
+        "Protect-ReportText",
+        "Get-PrivacySafeReport",
         "Get-SystemScannerReport",
         "Convert-ReportToText",
         "Convert-ReportToHtml",
@@ -1562,16 +1728,63 @@ function Invoke-ScannerSelfTest {
 
     $testChecks = [System.Collections.Generic.List[object]]::new()
     Add-Check -Checks $testChecks -Check (New-Check -Name "Self test" -Status "OK" -Details "Check collection works." -Category "SelfTest")
-
     if ($testChecks.Count -ne 1) {
         [void]$failures.Add("Add-Check failed.")
+    }
+
+    $scoreChecks = @(
+        (New-Check -Name "Known" -Status "OK" -Details "ok" -Category "System"),
+        (New-Check -Name "Unavailable" -Status "UNKNOWN" -Details "unknown" -Category "System"),
+        (New-Check -Name "Privilege" -Status "INFO" -Details "not elevated" -Category "Privilege")
+    )
+    if ((Get-HealthScore -Checks $scoreChecks) -ne 100) {
+        [void]$failures.Add("Health score incorrectly penalizes UNKNOWN/privilege checks.")
+    }
+    if ((Get-CoveragePercent -Checks $scoreChecks) -ne 50) {
+        [void]$failures.Add("Coverage calculation failed.")
+    }
+
+    $privacyReport = [PSCustomObject]@{
+        Meta = [PSCustomObject]@{
+            ComputerName = "TEST-PC"
+            UserName = "alice"
+            UserDomain = "CONTOSO"
+            Domain = "contoso.local"
+            ReportId = "01234567-89ab-cdef-0123-456789abcdef"
+        }
+        Sections = [PSCustomObject]@{
+            System = [PSCustomObject]@{ ComputerName = "TEST-PC"; UserName = "alice"; Domain = "contoso.local"; BIOSSerial = "SERIAL-123" }
+            "Logical Disks" = @([PSCustomObject]@{ Label = "AliceBackup" })
+            Network = @([PSCustomObject]@{ IPv4 = "10.0.0.5"; Gateway = "10.0.0.1"; DNS = "10.0.0.53" })
+            "Network Adapters" = @([PSCustomObject]@{ MacAddress = "AA-BB-CC-DD-EE-FF" })
+            "Windows Updates" = @([PSCustomObject]@{ InstalledBy = "CONTOSO\alice" })
+            "Device Manager Problems" = @([PSCustomObject]@{ Name = "Alice Headset"; DeviceID = "USB\VID_0000" })
+            "Local Administrators" = @([PSCustomObject]@{ Name = "CONTOSO\alice" })
+            "Recent System Events" = @([PSCustomObject]@{ Message = "C:\Users\alice\secret.txt" })
+            "Recent Application Events" = @([PSCustomObject]@{ Message = "alice@example.com" })
+        }
+    }
+    $privacyInput = "TEST-PC alice@example.com 10.0.0.5 2001:db8::1 AA-BB-CC-DD-EE-FF S-1-5-21-123-456-789-1001 01234567-89ab-cdef-0123-456789abcdef"
+    $privacyOutput = Protect-ReportText -Text $privacyInput -Report $privacyReport
+    foreach ($needle in @("TEST-PC", "alice@example.com", "10.0.0.5", "2001:db8::1", "AA-BB-CC-DD-EE-FF", "S-1-5-21-123-456-789-1001", "01234567-89ab-cdef-0123-456789abcdef")) {
+        if ($privacyOutput -match [regex]::Escape($needle)) {
+            [void]$failures.Add("Privacy scrub failed for: $needle")
+        }
+    }
+
+    $safeReport = Get-PrivacySafeReport -Report $privacyReport
+    $safeJson = $safeReport | ConvertTo-Json -Depth 12
+    foreach ($needle in @("TEST-PC", "AliceBackup", "SERIAL-123", "10.0.0.5", "AA-BB-CC-DD-EE-FF", "CONTOSO\alice", "Alice Headset", "USB\VID_0000", "secret.txt", "alice@example.com")) {
+        if ($safeJson -match [regex]::Escape($needle)) {
+            [void]$failures.Add("Structured privacy-safe report leaked: $needle")
+        }
     }
 
     if ($failures.Count -gt 0) {
         throw "Self-test failed: $($failures -join '; ')"
     }
 
-    return "Self-test OK."
+    return "Self-test OK. Core checks, scoring and privacy scrub passed."
 }
 
 # ============================================================
@@ -1580,6 +1793,7 @@ function Invoke-ScannerSelfTest {
 
 if ($SelfTest) {
     Invoke-ScannerSelfTest | Write-Host
+    exit
 }
 
 if ($NoGui) {
@@ -1591,9 +1805,10 @@ if ($NoGui) {
 
     $paths = Export-SystemScannerReport -Report $report -Directory $ExportDirectory -Formats $Formats -Anonymized:$Anonymized
 
-    Write-Host "Sagene Data System Scanner"
+    Write-Host (Get-HammadMirAsciiLogo)
     Write-Host "Status: $($report.Overall)"
     Write-Host "Health score: $($report.HealthScore)/100"
+    Write-Host "Check coverage: $($report.CoveragePercent)%"
     Write-Host "Critical: $($report.Counts.CRITICAL)"
     Write-Host "Warnings: $($report.Counts.WARNING)"
     Write-Host "Unknown: $($report.Counts.UNKNOWN)"
@@ -1601,6 +1816,13 @@ if ($NoGui) {
     Write-Host "Written files:"
     foreach ($path in $paths) {
         Write-Host "- $path"
+    }
+    Write-Host ""
+    if ($Anonymized) {
+        Write-Host "SAFE-SHARE MODE: identifying fields were minimized/redacted. Review the report before sharing."
+    }
+    else {
+        Write-Host "RAW MODE: this report may contain identifying or sensitive device information."
     }
 
     exit
