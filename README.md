@@ -1,64 +1,84 @@
 # IT Support System Scanner
 
-> A PowerShell-based Windows diagnostics tool for fast, structured first-line troubleshooting and support reporting.
+> Fast, structured Windows diagnostics for IT support and troubleshooting.
 
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-blue)
 ![Windows](https://img.shields.io/badge/Platform-Windows-0078D4)
 ![Status](https://img.shields.io/badge/Status-Active-success)
-![Source](https://img.shields.io/badge/Source-Public-informational)
+
+A PowerShell-based diagnostic tool that collects useful Windows system information, highlights problems and generates support reports.
+
+Built for helpdesk, endpoint support and first-line troubleshooting.
 
 ---
 
-## Overview
+## Quick Run
 
-**IT Support System Scanner** collects useful Windows diagnostic information and turns it into a structured support report.
+Open **PowerShell** and run:
 
-It is built for situations where you need a quick overview of a device before troubleshooting further or escalating a case.
+```powershell
+irm https://raw.githubusercontent.com/soldercore/IT-Support-System-Scanner/main/main.ps1 | iex
+```
 
-The scanner can inspect areas such as:
+> This downloads and executes the current `main.ps1` directly from this repository.  
+> If you prefer to inspect the script first, clone or download the repository instead.
 
-- System and hardware information
-- Disk and storage health
-- BitLocker status
+---
+
+## What it checks
+
+The scanner collects diagnostic information across areas such as:
+
+- Windows and hardware
+- CPU, RAM and storage
+- Physical disk health
+- Network configuration
+- Network adapters
 - Microsoft Defender
 - Windows Firewall
-- Windows Update
-- Services
+- BitLocker
+- Windows updates
+- Device Manager problems
+- Important Windows services
+- Local administrators
 - Pending reboot state
-- Event logs
-- General device health
+- Battery status
+- Recent system and application events
 
-Each check can contribute to a simple **health score** and, where relevant, provide recommendations that make the report easier to act on.
+It also produces:
 
-The tool is diagnostic by design: it reads system state without intentionally changing Windows system settings.
+- Overall status
+- Health score
+- Actionable findings
+- Recommended next steps
 
 ---
 
-## Features
+## GUI
 
-### Windows GUI
-
-Run the scanner normally to open the Windows Forms interface.
+Run:
 
 ```powershell
 .\main.ps1
 ```
 
-The GUI provides an easier way to run diagnostics, inspect results and export reports.
+The Windows Forms interface provides the diagnostic report together with export and rescan controls.
 
-### Command-line mode
+---
 
-The scanner can also run without the graphical interface:
+## Command line
+
+Run without the GUI:
 
 ```powershell
 .\main.ps1 -NoGui
 ```
 
-This is useful for technicians, automation and repeatable support workflows.
+By default, reports are written to a `reports` folder.
 
-### Report export
+### Export formats
 
-Reports can be exported as:
+Supported formats:
 
 - TXT
 - HTML
@@ -67,142 +87,108 @@ Reports can be exported as:
 Example:
 
 ```powershell
-.\main.ps1 -NoGui -Format HTML
+.\main.ps1 -NoGui -Formats TXT,HTML,JSON
 ```
 
-### Health scoring
-
-The scanner calculates a health score from the collected checks to provide a quick indication of the device's overall condition.
-
-The score is intended as a troubleshooting aid, not as a replacement for technical investigation.
-
-### Anonymized export
-
-Reports can be exported with rule-based redaction of common identifiers such as:
-
-- Computer and user names
-- IP addresses
-- MAC addresses
-- SIDs
-- GUIDs
-
-This can make reports safer to share during troubleshooting.
-
-> Redaction is rule-based and should not be treated as a guarantee that every possible identifier has been removed. Review sensitive reports before sharing them.
-
-### Self-test
-
-A built-in self-test checks important parts of the scanner itself:
+Custom output directory:
 
 ```powershell
-.\main.ps1 -SelfTest
+.\main.ps1 -NoGui -ExportDirectory C:\Reports -Formats HTML,JSON
 ```
-
-The self-test is intended as a lightweight integrity/smoke check rather than a complete end-to-end validation of every Windows diagnostic source.
 
 ---
 
-## Requirements
+## Privacy-safe export
 
-- Windows
-- Windows PowerShell 5.1 or newer
-- PowerShell script execution permitted by your local policy
+Reports may contain device, account and network information that should not be shared publicly.
 
-Administrator rights are **not required to start the scanner**.
+Use anonymized export when a report needs to be shared:
 
-However, running it as Administrator can provide more complete information for areas such as:
+```powershell
+.\main.ps1 -NoGui -Formats TXT,HTML,JSON -Anonymized
+```
+
+The scanner applies redaction to common identifiers before writing the shared report.
+
+Because diagnostic data can contain unpredictable free-text values, always review a report before sending it outside the intended support context.
+
+---
+
+## Administrator rights
+
+Administrator rights are **not required to run the scanner**.
+
+Without elevation, the scanner continues with the information Windows allows it to read.
+
+Running as Administrator can provide more complete information for areas such as:
 
 - BitLocker
-- Device information
 - Security information
+- Device information
 - Event logs
 
-Without elevation, unavailable checks are handled gracefully instead of preventing the entire report from running.
+The scanner reports unavailable information instead of failing the entire scan.
 
 ---
 
-## Recommended installation
+## Self-test
 
-For security and transparency, download or clone the repository and inspect the script before running it.
-
-### Clone with Git
-
-```powershell
-git clone https://github.com/soldercore/IT-Support-System-Scanner.git
-cd IT-Support-System-Scanner
-```
-
-Then run:
-
-```powershell
-.\main.ps1
-```
-
-### Download manually
-
-You can also download the repository as a ZIP from GitHub, extract it and run `main.ps1` locally.
-
-This approach is preferred over piping remote code directly into PowerShell because you can inspect exactly what will execute first.
-
----
-
-## Usage examples
-
-### Open the GUI
-
-```powershell
-.\main.ps1
-```
-
-### Run without the GUI
-
-```powershell
-.\main.ps1 -NoGui
-```
-
-### Run the self-test
+Run the built-in smoke test with:
 
 ```powershell
 .\main.ps1 -SelfTest
 ```
 
-### Export a report
-
-```powershell
-.\main.ps1 -NoGui -Format JSON
-```
-
-See the script parameters for the currently supported export and anonymization options.
+This verifies important internal scanner functions before normal use.
 
 ---
 
-## What the scanner does not do
+## Diagnostic by design
 
-The project intentionally focuses on diagnostics and reporting.
+The scanner is designed to inspect and report system state rather than automatically repair or modify Windows configuration.
 
-It does not aim to:
+Normal diagnostic collection does not intentionally change:
 
-- Automatically repair every detected issue
-- Replace professional troubleshooting
-- Guarantee that every security problem is detected
-- Guarantee complete anonymization of exported data
-- Modify Windows security or system configuration as part of normal diagnostic collection
+- Security settings
+- Firewall configuration
+- Defender configuration
+- Windows Update configuration
+- Services
+- Registry configuration
 
-The goal is to provide a useful and structured starting point for support work.
+Report files are created only when export is requested.
+
+---
+
+## Example workflow
+
+```text
+Run scanner
+    ↓
+Collect diagnostics
+    ↓
+Evaluate checks
+    ↓
+Health summary
+    ↓
+Actionable findings
+    ↓
+TXT / HTML / JSON report
+```
+
+The goal is to give a technician a useful first overview before deeper troubleshooting or escalation.
 
 ---
 
 ## macOS
 
-The repository also contains a separate macOS reporting script:
+The repository also contains:
 
 ```text
 mac-systemrapport.sh
 ```
 
-It provides a smaller diagnostic report for macOS.
-
-It is a separate utility and does **not** currently provide feature parity with the Windows scanner.
+This is a smaller macOS reporting utility and does not currently provide feature parity with the Windows scanner.
 
 ---
 
@@ -215,39 +201,19 @@ IT-Support-System-Scanner/
 └── README.md
 ```
 
-`main.ps1` contains the primary Windows scanner, including the diagnostic collection, GUI/CLI paths, health scoring, report generation, redaction and self-test functionality.
+`main.ps1` contains the Windows scanner, GUI and CLI modes, diagnostic checks, scoring, report generation, privacy filtering and self-test functionality.
 
 ---
 
-## Use cases
+## Install locally
 
-The scanner can be useful for:
+```powershell
+git clone https://github.com/soldercore/IT-Support-System-Scanner.git
+cd IT-Support-System-Scanner
+.\main.ps1
+```
 
-- IT support
-- Helpdesk troubleshooting
-- Endpoint diagnostics
-- Field support
-- Device health checks
-- Collecting information before escalation
-- Producing structured troubleshooting reports
-- Creating a repeatable first-look support workflow
-
----
-
-## Security philosophy
-
-Support tools often need access to detailed system information.
-
-This project therefore follows a few simple principles:
-
-- Collect only what is useful for diagnostics
-- Avoid changing system settings during normal scanning
-- Continue gracefully when privileged information is unavailable
-- Make report contents inspectable
-- Support redaction before sharing reports
-- Keep the source publicly inspectable
-
-The scanner is designed to assist a technician, not replace their judgement.
+This is the recommended approach when you want to inspect the source before execution.
 
 ---
 
@@ -255,21 +221,20 @@ The scanner is designed to assist a technician, not replace their judgement.
 
 **Active**
 
-The project is usable today and continues to evolve as a practical diagnostics and support tool.
+The scanner is usable today and continues to evolve as a practical Windows support and diagnostic tool.
 
 ---
 
 ## Author
 
-Created by **Hammad Mir**.
+Created by **Hammad Mir**
 
-- Website: [hamad.no](https://hamad.no)
-- GitHub: [@soldercore](https://github.com/soldercore)
+[hamad.no](https://hamad.no) · [GitHub](https://github.com/soldercore)
 
 ---
 
 ## License
 
-No license file is currently included in the repository.
+No license file is currently included.
 
-Until a license is added, the public source should not be assumed to grant permission for unrestricted copying, modification or redistribution.
+Publicly accessible source code should not be interpreted as permission to copy, modify or redistribute the project without a license.
