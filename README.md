@@ -20,6 +20,13 @@ Open **PowerShell** and run:
 irm https://raw.githubusercontent.com/soldercore/IT-Support-System-Scanner/main/main.ps1 | iex
 ```
 
+To use parameters, or to keep the scanner's strict error settings out of your PowerShell window, run it as a script block:
+
+```powershell
+$scanner = [scriptblock]::Create((irm https://raw.githubusercontent.com/soldercore/IT-Support-System-Scanner/main/main.ps1))
+& $scanner -NoGui -Formats HTML,JSON -Anonymized
+```
+
 > This downloads and executes the current `main.ps1` directly from this repository.  
 > If you prefer to inspect the script first, clone or download the repository instead.
 
@@ -51,6 +58,16 @@ It also produces:
 - Health score
 - Actionable findings
 - Recommended next steps
+
+### How to read the result
+
+| Value | Meaning |
+| --- | --- |
+| Overall status | The most serious result: `CRITICAL`, `WARNING`, `UNKNOWN` or `OK` |
+| Health score | Starts at 100. Each critical finding takes 25 points and each warning 10. Shown as `n/a` when fewer than half of the checks returned data |
+| Check coverage | How many of the checks returned data |
+
+`INFO` findings do not affect the score. They cover things that are common on healthy machines, such as ordinary errors in the System log, or Defender being off because another antivirus is active.
 
 ---
 
@@ -141,6 +158,12 @@ Run the built-in smoke test with:
 
 This verifies important internal scanner functions before normal use.
 
+The full test suite runs the collectors and exports against simulated Windows data. It needs no extra modules:
+
+```powershell
+powershell.exe -NoProfile -File .\tests\run-tests.ps1
+```
+
 ---
 
 ## Diagnostic by design
@@ -198,6 +221,7 @@ This is a smaller macOS reporting utility and does not currently provide feature
 IT-Support-System-Scanner/
 ├── main.ps1
 ├── mac-systemrapport.sh
+├── tests/run-tests.ps1
 └── README.md
 ```
 

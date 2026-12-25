@@ -1,4 +1,5 @@
 #requires -Version 5.1
+
 <#
 .SYNOPSIS
     IT Support System Scanner by Hammad Mir.
@@ -8,9 +9,10 @@
     Supports GUI and CLI operation, TXT/HTML/JSON export, privacy-safe export, health scoring,
     data-coverage reporting, self-test, and structured support findings.
 
-.EXAMPLES
+.EXAMPLE
     powershell.exe -NoProfile -STA -File .\main.ps1
 
+.EXAMPLE
     powershell.exe -NoProfile -File .\main.ps1 -NoGui -ExportDirectory .\reports -Formats TXT,HTML,JSON -Anonymized
 
 .NOTES
@@ -27,7 +29,7 @@ param(
 
     [string]$ExportDirectory,
 
-    [ValidateSet("TXT", "HTML", "JSON")]
+    # TXT, HTML and/or JSON. Checked in Resolve-ExportFormats: "powershell.exe -File" passes TXT,HTML as one string.
     [string[]]$Formats = @("TXT"),
 
     [Alias("SafeShare")]
@@ -43,7 +45,7 @@ if ($PSVersionTable.PSEdition -eq "Core" -and -not $IsWindows) {
     throw "This scanner is Windows-only."
 }
 
-$Script:UseGui = -not $NoGui
+$Script:UseGui = -not $NoGui -and -not $SelfTest
 
 if ($Script:UseGui -and [System.Threading.Thread]::CurrentThread.GetApartmentState() -ne "STA" -and $PSCommandPath) {
     $exe = if ($PSVersionTable.PSEdition -eq "Core") { "pwsh.exe" } else { "powershell.exe" }
@@ -54,7 +56,6 @@ if ($Script:UseGui -and [System.Threading.Thread]::CurrentThread.GetApartmentSta
     )
 
     if ($Anonymized) { $arguments += "-Anonymized" }
-    if ($SelfTest) { $arguments += "-SelfTest" }
 
     Start-Process -FilePath $exe -ArgumentList $arguments
     exit
@@ -81,15 +82,27 @@ public static class NativeMethods {
 $Script:ScannerConfig = [ordered]@{
     ProductName          = "IT Support System Scanner"
     Author               = "Hammad Mir"
-    Version              = "5.0.0"
+    Version              = "5.1.0"
     EventLookbackDays    = 3
     MaxEvents            = 20
+    MaxEventsScanned     = 200
     DiskWarningPercent   = 20
     DiskCriticalPercent  = 10
     UptimeWarningHours   = 168
     UpdateWarningDays    = 45
     OutputBaseName       = "IT-Support-System-Report"
     RunStamp             = Get-Date -Format "yyyyMMdd-HHmmss"
+    OnSectionStart       = $null
+    # System log errors that point to a real fault. Most other errors also occur on healthy machines.
+    SignificantEvents    = @(
+        @{ Provider = "Microsoft-Windows-Kernel-Power"; Ids = @(41) },
+        @{ Provider = "EventLog"; Ids = @(6008) },
+        @{ Provider = "Microsoft-Windows-WER-SystemErrorReporting"; Ids = @(1001) },
+        @{ Provider = "disk"; Ids = @(7, 11, 51) },
+        @{ Provider = "Ntfs"; Ids = @(55) },
+        @{ Provider = "Microsoft-Windows-Ntfs"; Ids = @(55) },
+        @{ Provider = "Microsoft-Windows-WHEA-Logger"; Ids = @(1, 18, 20, 46, 47) }
+    )
     ImportantServices    = @(
         @{ Name = "EventLog"; Critical = $true;  Label = "Windows Event Log" },
         @{ Name = "Winmgmt"; Critical = $true;  Label = "Windows Management Instrumentation" },
@@ -163,6 +176,8 @@ function Invoke-SafeSection {
         throw "Checks list is null."
     }
 
+    if ($null -ne $Script:ScannerConfig.OnSectionStart) { & $Script:ScannerConfig.OnSectionStart $Name }
+
     try {
         & $Script
     }
@@ -218,7 +233,8 @@ function Get-HealthScore {
     param([object[]]$Checks)
 
     $healthChecks = @($Checks | Where-Object { $_.Category -ne "Privilege" -and $_.Status -ne "UNKNOWN" })
-    if ($healthChecks.Count -eq 0) { return 100 }
+    # A few answers say little about the machine, so a mostly blocked scan gets no score instead of a high one.
+    if ($healthChecks.Count -eq 0 -or (Get-CoveragePercent -Checks $Checks) -lt 50) { return $null }
 
     $score = 100
     $score -= (@($healthChecks | Where-Object Status -eq "CRITICAL").Count * 25)
@@ -226,6 +242,13 @@ function Get-HealthScore {
 
     if ($score -lt 0) { return 0 }
     return $score
+}
+
+function Format-HealthScore {
+    param([object]$Score)
+
+    if ($null -eq $Score) { return "n/a" }
+    return "$Score/100"
 }
 
 function Get-CoveragePercent {
@@ -306,14 +329,15 @@ function Protect-ReportText {
     $result = $result -replace '(?i)\b[A-Z]:\\Users\\[^\\\r\n]+', '[USER-PATH-REDACTED]'
     $result = $result -replace '(?i)\\\\[^\\\s]+\\[^\r\n]+', '[UNC-PATH-REDACTED]'
     $result = $result -replace '\b(?:\d{1,3}\.){3}\d{1,3}\b', '[IP-REDACTED]'
-    $result = $result -replace '(?<![A-Fa-f0-9:])(?:(?:[A-Fa-f0-9]{1,4}:){2,7}[A-Fa-f0-9]{0,4}|::1)(?![A-Fa-f0-9:])', '[IPV6-REDACTED]'
+    # Eight groups, or fewer with "::". Anything looser also matches clock times such as 12:34:56.
+    $result = $result -replace '(?<![A-Za-z0-9:])(?:(?:[A-Fa-f0-9]{1,4}:){7}[A-Fa-f0-9]{1,4}|(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4})*)?::[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4})*|[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4})*::)(?![A-Za-z0-9:])', '[IPV6-REDACTED]'
     $result = $result -replace '\b(?:[A-Fa-f0-9]{2}[:-]){5}[A-Fa-f0-9]{2}\b', '[MAC-REDACTED]'
     $result = $result -replace '\bS-\d-\d+-(\d+-){1,14}\d+\b', '[SID-REDACTED]'
     $result = $result -replace '\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b', '[GUID-REDACTED]'
 
     $commonIdentifiers = @("SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE", "WORKGROUP")
     foreach ($value in @($sensitiveValues | Select-Object -Unique)) {
-        if ($value.Length -lt 4 -or $commonIdentifiers -contains $value.ToUpperInvariant()) { continue }
+        if ($value.Length -lt 2 -or $commonIdentifiers -contains $value.ToUpperInvariant()) { continue }
         $escaped = [regex]::Escape($value)
         $pattern = "(?<![A-Za-z0-9_.-])$escaped(?![A-Za-z0-9_.-])"
         $result = [regex]::Replace($result, $pattern, "[REDACTED]", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
@@ -369,13 +393,59 @@ function Get-ReportSectionNames {
     return @($Report.Sections.PSObject.Properties.Name)
 }
 
+# Copies report data as plain text and numbers, so every export shows the same values. Without this, JSON
+# gets numbers in place of names such as "Running". With ProtectFor, each text is redacted before it is
+# encoded as JSON or HTML; redacting afterwards can miss escaped text or damage the file.
+function ConvertTo-PlainData {
+    param(
+        [object]$Value,
+        [object]$ProtectFor
+    )
+
+    if ($null -eq $Value) { return $null }
+
+    if ($Value -is [string]) {
+        if ($null -ne $ProtectFor -and $Value.Length -gt 0) { return Protect-ReportText -Text $Value -Report $ProtectFor }
+        return [string]$Value
+    }
+
+    if ($Value -is [datetime]) { return $Value.ToString("yyyy-MM-dd HH:mm:ss", [System.Globalization.CultureInfo]::InvariantCulture) }
+    if ($Value -is [ValueType] -and $Value -isnot [enum] -and ($Value.GetType().IsPrimitive -or $Value -is [decimal])) { return $Value }
+
+    # Fixed words the report relies on, and version numbers that look like IP addresses.
+    $keepAsIs = @("Overall", "Status", "Category", "Version", "PowerShellVersion", "OSVersion", "BIOSVersion", "DriverVersion")
+
+    $isDictionary = $Value -is [System.Collections.IDictionary]
+    if ($isDictionary -or $Value -is [System.Management.Automation.PSCustomObject]) {
+        $names = if ($isDictionary) { @($Value.Keys) } else { @($Value.PSObject.Properties | ForEach-Object { $_.Name }) }
+        $copy = [ordered]@{}
+        foreach ($name in $names) {
+            $protect = if ($keepAsIs -contains $name) { $null } else { $ProtectFor }
+            $item = ConvertTo-PlainData -Value $Value.$name -ProtectFor $protect
+            # Windows PowerShell 5.1 writes a wrapped array to JSON as { "value": [...], "Count": n }.
+            if ($item -is [array]) { $item = $item.PSObject.BaseObject }
+            $copy[$name] = $item
+        }
+        if ($isDictionary) { return $copy }
+        return [PSCustomObject]$copy
+    }
+
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $items = [System.Collections.Generic.List[object]]::new()
+        foreach ($item in $Value) { [void]$items.Add((ConvertTo-PlainData -Value $item -ProtectFor $ProtectFor)) }
+        return , $items.ToArray()
+    }
+
+    return ConvertTo-PlainData -Value ([string]$Value) -ProtectFor $ProtectFor
+}
+
 function Get-PrivacySafeReport {
     param(
         [Parameter(Mandatory)]
         [object]$Report
     )
 
-    $safe = ($Report | ConvertTo-Json -Depth 16) | ConvertFrom-Json
+    $safe = ConvertTo-PlainData -Value $Report -ProtectFor $Report
 
     foreach ($field in @("ComputerName", "UserName", "UserDomain", "Domain", "ReportId")) {
         Set-PropertyIfPresent -Object $safe.Meta -Name $field -Value "[REDACTED]"
@@ -464,6 +534,84 @@ function Get-PendingRebootEvidence {
     }
 
     return $evidence
+}
+
+function Resolve-ExportFormats {
+    param([string[]]$Formats)
+
+    $resolved = [System.Collections.Generic.List[string]]::new()
+    foreach ($entry in @($Formats)) {
+        foreach ($name in ($entry -split ",")) {
+            $format = $name.Trim().ToUpperInvariant()
+            if ($format -eq "") { continue }
+            if (@("TXT", "HTML", "JSON") -notcontains $format) { throw "Unknown export format '$format'. Use TXT, HTML or JSON." }
+            if (-not $resolved.Contains($format)) { [void]$resolved.Add($format) }
+        }
+    }
+
+    if ($resolved.Count -eq 0) { throw "No export format given. Use TXT, HTML or JSON." }
+    return $resolved.ToArray()
+}
+
+# Errors from an event log. Windows reports "nothing matched" as an error, which here means a clean log.
+function Get-EventErrors {
+    param([Parameter(Mandatory)][string]$LogName)
+
+    try {
+        Get-WinEvent -FilterHashtable @{
+            LogName   = $LogName
+            Level     = 1, 2
+            StartTime = (Get-Date).AddDays(-1 * $Script:ScannerConfig.EventLookbackDays)
+        } -MaxEvents $Script:ScannerConfig.MaxEventsScanned -ErrorAction Stop
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -notlike "NoMatchingEventsFound*") { throw }
+    }
+}
+
+function Test-SignificantEvent {
+    param([object]$LogEvent)
+
+    foreach ($rule in $Script:ScannerConfig.SignificantEvents) {
+        if ($LogEvent.ProviderName -eq $rule.Provider -and $rule.Ids -contains $LogEvent.Id) { return $true }
+    }
+    return $false
+}
+
+# Names of active antivirus products other than Defender. Empty where Security Center does not exist (Windows Server).
+function Get-ActiveThirdPartyAntivirus {
+    try { $products = @(Get-CimInstance -Namespace "root/SecurityCenter2" -ClassName AntiVirusProduct -ErrorAction Stop) }
+    catch { return }
+
+    foreach ($product in $products) {
+        $isDefender = $product.displayName -match "Defender" -or $product.pathToSignedProductExe -like "windowsdefender:*"
+        $isActive = ([int]$product.productState -band 0xF000) -eq 0x1000
+        if ($isActive -and -not $isDefender) { $product.displayName }
+    }
+}
+
+# Finds the group by SID, because its name follows the Windows language ("Administratorer" in Norwegian).
+function Get-LocalAdministratorMembers {
+    $sid = "S-1-5-32-544"
+
+    try {
+        return @(Get-LocalGroupMember -SID $sid -ErrorAction Stop | Select-Object Name, ObjectClass, PrincipalSource)
+    }
+    catch { $originalError = $_ }
+
+    # Get-LocalGroupMember fails for the whole group when one member cannot be looked up, such as a deleted account.
+    try {
+        $account = ([Security.Principal.SecurityIdentifier]$sid).Translate([Security.Principal.NTAccount]).Value
+        $group = [ADSI]"WinNT://./$($account.Split('\')[-1]),group"
+        return @(@($group.psbase.Invoke("Members")) | ForEach-Object {
+            [PSCustomObject]@{
+                Name            = ([string]$_.GetType().InvokeMember("ADsPath", "GetProperty", $null, $_, $null)) -replace "^WinNT://", ""
+                ObjectClass     = [string]$_.GetType().InvokeMember("Class", "GetProperty", $null, $_, $null)
+                PrincipalSource = "Unknown"
+            }
+        })
+    }
+    catch { throw $originalError }
 }
 
 function Get-OutputPath {
@@ -565,9 +713,14 @@ function Get-SystemScannerReport {
     }
 
     $sections["Pending Reboot"] = Invoke-SafeSection -Name "Pending Reboot" -Checks $checks -Script {
-        $evidence = Get-PendingRebootEvidence
+        $evidence = @(Get-PendingRebootEvidence)
+        $onlyFileRenames = $evidence.Count -eq 1 -and $evidence[0] -like "*PendingFileRenameOperations"
 
-        if ($evidence.Count -gt 0) {
+        if ($onlyFileRenames) {
+            Add-Check $checks (New-Check -Category "System" -Name "Pending reboot" -Status "INFO" -Details "Files are waiting to be replaced at the next restart. Many programs leave this behind after an update." -Recommendation "Restart if an installation or update is failing.")
+            [PSCustomObject]@{ PendingReboot = $false; Evidence = $evidence[0] }
+        }
+        elseif ($evidence.Count -gt 0) {
             Add-Check $checks (New-Check -Category "System" -Name "Pending reboot" -Status "WARNING" -Details "Windows has pending reboot evidence." -Recommendation "Restart machine before continuing troubleshooting.")
             [PSCustomObject]@{ PendingReboot = $true; Evidence = ($evidence -join "; ") }
         }
@@ -579,12 +732,15 @@ function Get-SystemScannerReport {
 
     $sections["Graphics"] = Invoke-SafeSection -Name "Graphics" -Checks $checks -Script {
         Get-CimInstance Win32_VideoController | ForEach-Object {
-            $memory = if ($_.AdapterRAM) { [math]::Round($_.AdapterRAM / 1GB, 2) } else { $null }
+            # AdapterRAM is a 32-bit value, so it stops just below 4 GB on larger cards.
+            $memory = if (-not $_.AdapterRAM) { "Unknown" }
+                      elseif ($_.AdapterRAM -ge (4GB - 1MB)) { "4 or more (Windows does not report the exact size here)" }
+                      else { [math]::Round($_.AdapterRAM / 1GB, 2) }
 
             [PSCustomObject]@{
                 Name          = $_.Name
                 DriverVersion = $_.DriverVersion
-                AdapterRAMGB  = if ($memory) { $memory } else { "Unknown" }
+                AdapterRAMGB  = $memory
                 Status        = $_.Status
                 Resolution    = if ($_.CurrentHorizontalResolution -and $_.CurrentVerticalResolution) {
                     "$($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)"
@@ -671,22 +827,35 @@ function Get-SystemScannerReport {
             Add-Check $checks (New-Check -Category "Network" -Name "IPv4 configuration" -Status "OK" -Details "$($configs.Count) active IPv4 adapter(s) found.")
         }
 
-        $configs | ForEach-Object {
-            $gateway = ($_.IPv4DefaultGateway.NextHop -join ", ")
-            $dns = ($_.DNSServer.ServerAddresses -join ", ")
+        # Virtual and host-only adapters normally have no gateway, so one working gateway is enough.
+        $withGateway = @($configs | Where-Object { $_.IPv4DefaultGateway })
+        if ($configs.Count -gt 0) {
+            if ($withGateway.Count -gt 0) {
+                Add-Check $checks (New-Check -Category "Network" -Name "Default gateway" -Status "OK" -Details "Default gateway found on $($withGateway.Count) adapter(s).")
+            }
+            else {
+                Add-Check $checks (New-Check -Category "Network" -Name "Default gateway" -Status "WARNING" -Details "No adapter has an IPv4 default gateway." -Recommendation "Verify DHCP/static IP configuration.")
+            }
+        }
 
-            if (-not $gateway) {
-                Add-Check $checks (New-Check -Category "Network" -Name "Gateway $($_.InterfaceAlias)" -Status "WARNING" -Details "No IPv4 default gateway found on $($_.InterfaceAlias)." -Recommendation "Verify DHCP/static IP configuration.")
+        $configs | ForEach-Object {
+            $addresses = @($_.IPv4Address | ForEach-Object { $_.IPAddress })
+            $prefixes = @($_.IPv4Address | ForEach-Object { $_.PrefixLength })
+            $gateway = @($_.IPv4DefaultGateway | Where-Object { $_ } | ForEach-Object { $_.NextHop }) -join ", "
+            $dns = @($_.DNSServer | Where-Object { $_ } | ForEach-Object { $_.ServerAddresses }) -join ", "
+
+            if (@($addresses | Where-Object { $_ -like "169.254.*" }).Count -gt 0) {
+                Add-Check $checks (New-Check -Category "Network" -Name "DHCP address $($_.InterfaceAlias)" -Status "WARNING" -Details "$($_.InterfaceAlias) gave itself a 169.254 address, which means that no DHCP server answered." -Recommendation "Check the cable or Wi-Fi, the DHCP server and VLAN, then renew the lease.")
             }
 
-            if (-not $dns) {
+            if ($gateway -and -not $dns) {
                 Add-Check $checks (New-Check -Category "Network" -Name "DNS $($_.InterfaceAlias)" -Status "WARNING" -Details "No DNS server found on $($_.InterfaceAlias)." -Recommendation "Verify DNS configuration.")
             }
 
             [PSCustomObject]@{
                 Interface = $_.InterfaceAlias
-                IPv4      = ($_.IPv4Address.IPAddress -join ", ")
-                Prefix    = ($_.IPv4Address.PrefixLength -join ", ")
+                IPv4      = ($addresses -join ", ")
+                Prefix    = ($prefixes -join ", ")
                 Gateway   = $gateway
                 DNS       = $dns
             }
@@ -715,16 +884,27 @@ function Get-SystemScannerReport {
             return "Defender module not available."
         }
 
-        $mp = Get-MpComputerStatus
+        # Defender turns itself off when another antivirus takes over. That is normal, not a fault.
+        $otherAntivirus = @(Get-ActiveThirdPartyAntivirus)
+
+        try { $mp = Get-MpComputerStatus }
+        catch {
+            if ($otherAntivirus.Count -eq 0) { throw }
+            Add-Check $checks (New-Check -Category "Security" -Name "Defender realtime protection" -Status "INFO" -Details "Defender is not running. Active antivirus: $($otherAntivirus -join ', ').")
+            return "Defender is not running. Another antivirus is active."
+        }
 
         if ($mp.RealTimeProtectionEnabled) {
             Add-Check $checks (New-Check -Category "Security" -Name "Defender realtime protection" -Status "OK" -Details "Real-time protection is enabled.")
         }
+        elseif ($otherAntivirus.Count -gt 0) {
+            Add-Check $checks (New-Check -Category "Security" -Name "Defender realtime protection" -Status "INFO" -Details "Defender real-time protection is off. Active antivirus: $($otherAntivirus -join ', ').")
+        }
         else {
-            Add-Check $checks (New-Check -Category "Security" -Name "Defender realtime protection" -Status "CRITICAL" -Details "Real-time protection is disabled." -Recommendation "Enable Defender or verify active third-party EDR/AV.")
+            Add-Check $checks (New-Check -Category "Security" -Name "Defender realtime protection" -Status "CRITICAL" -Details "Real-time protection is disabled and no other active antivirus was found." -Recommendation "Enable Defender or verify active third-party EDR/AV.")
         }
 
-        if ($mp.AntivirusSignatureLastUpdated) {
+        if ($mp.AntivirusSignatureLastUpdated -and ($mp.RealTimeProtectionEnabled -or $otherAntivirus.Count -eq 0)) {
             $sigAge = (New-TimeSpan -Start $mp.AntivirusSignatureLastUpdated -End (Get-Date)).TotalDays
             if ($sigAge -gt 7) {
                 Add-Check $checks (New-Check -Category "Security" -Name "Defender signatures" -Status "WARNING" -Details "Signatures are older than 7 days." -Recommendation "Update Defender signatures.")
@@ -742,12 +922,16 @@ function Get-SystemScannerReport {
             IoavProtectionEnabled     = $mp.IoavProtectionEnabled
             NISEnabled                = $mp.NISEnabled
             SignatureUpdated          = $mp.AntivirusSignatureLastUpdated
-            QuickScanAge              = $mp.QuickScanAge
-            FullScanAge               = $mp.FullScanAge
+            QuickScanAge              = if ($mp.QuickScanAge -eq [uint32]::MaxValue) { "Never" } else { $mp.QuickScanAge }
+            FullScanAge               = if ($mp.FullScanAge -eq [uint32]::MaxValue) { "Never" } else { $mp.FullScanAge }
         }
     }
 
     $sections["Security Center Antivirus"] = Invoke-SafeSection -Name "Security Center Antivirus" -Checks $checks -Script {
+        if ((Get-CimInstance Win32_OperatingSystem).ProductType -ne 1) {
+            return "Windows Server has no Security Center."
+        }
+
         $products = @(Get-CimInstance -Namespace "root/SecurityCenter2" -ClassName AntiVirusProduct -ErrorAction Stop)
 
         if ($products.Count -eq 0) {
@@ -772,8 +956,11 @@ function Get-SystemScannerReport {
             return "Firewall cmdlets are not available."
         }
 
-        Get-NetFirewallProfile | Sort-Object Name | ForEach-Object {
-            if ($_.Enabled) {
+        # ActiveStore is what applies right now, Group Policy included.
+        $profiles = try { @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop) } catch { @(Get-NetFirewallProfile) }
+
+        $profiles | Sort-Object Name | ForEach-Object {
+            if ([string]$_.Enabled -eq "True") {
                 Add-Check $checks (New-Check -Category "Security" -Name "Firewall $($_.Name)" -Status "OK" -Details "$($_.Name) profile is enabled.")
             }
             else {
@@ -853,8 +1040,15 @@ function Get-SystemScannerReport {
             $null -ne $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -ne 0
         })
 
-        if ($problemDevices.Count -gt 0) {
-            Add-Check $checks (New-Check -Category "Devices" -Name "Driver/device problems" -Status "WARNING" -Details "$($problemDevices.Count) device(s) have a real Device Manager error code." -Recommendation "Open Device Manager and inspect devices with non-zero ConfigManagerErrorCode.")
+        # Code 22 means that someone disabled the device.
+        $faultyDevices = @($problemDevices | Where-Object { $_.ConfigManagerErrorCode -ne 22 })
+
+        if ($problemDevices.Count -gt 0 -and $faultyDevices.Count -eq 0) {
+            Add-Check $checks (New-Check -Category "Devices" -Name "Driver/device problems" -Status "INFO" -Details "$($problemDevices.Count) device(s) are disabled. No other device errors found.")
+            $problemDevices | Select-Object Name, PNPClass, Status, ConfigManagerErrorCode, DeviceID
+        }
+        elseif ($problemDevices.Count -gt 0) {
+            Add-Check $checks (New-Check -Category "Devices" -Name "Driver/device problems" -Status "WARNING" -Details "$($faultyDevices.Count) device(s) have a real Device Manager error code." -Recommendation "Open Device Manager and inspect devices with non-zero ConfigManagerErrorCode.")
             $problemDevices | Select-Object Name, PNPClass, Status, ConfigManagerErrorCode, DeviceID
         }
         else {
@@ -892,7 +1086,7 @@ function Get-SystemScannerReport {
             return "Get-LocalGroupMember is not available."
         }
 
-        $members = @(Get-LocalGroupMember -Group "Administrators" -ErrorAction Stop)
+        $members = @(Get-LocalAdministratorMembers)
 
         if ($members.Count -gt 5) {
             Add-Check $checks (New-Check -Category "Security" -Name "Local administrators" -Status "WARNING" -Details "$($members.Count) local administrator member(s) found." -Recommendation "Review local administrator membership.")
@@ -901,7 +1095,7 @@ function Get-SystemScannerReport {
             Add-Check $checks (New-Check -Category "Security" -Name "Local administrators" -Status "INFO" -Details "$($members.Count) local administrator member(s) found.")
         }
 
-        $members | Select-Object Name, ObjectClass, PrincipalSource
+        $members
     }
 
     $sections["Battery"] = Invoke-SafeSection -Name "Battery" -Checks $checks -Script {
@@ -927,28 +1121,29 @@ function Get-SystemScannerReport {
     }
 
     $sections["Recent System Events"] = Invoke-SafeSection -Name "Recent System Events" -Checks $checks -Script {
-        $events = @(Get-WinEvent -FilterHashtable @{
-            LogName   = "System"
-            Level     = 1, 2
-            StartTime = (Get-Date).AddDays(-1 * $Script:ScannerConfig.EventLookbackDays)
-        } -MaxEvents $Script:ScannerConfig.MaxEvents -ErrorAction Stop)
+        $events = @(Get-EventErrors -LogName "System")
+        $significant = @($events | Where-Object { Test-SignificantEvent $_ })
+        $days = $Script:ScannerConfig.EventLookbackDays
 
-        if ($events.Count -gt 0) {
-            Add-Check $checks (New-Check -Category "Events" -Name "System event errors" -Status "WARNING" -Details "$($events.Count) critical/error system event(s) found in the last $($Script:ScannerConfig.EventLookbackDays) day(s)." -Recommendation "Review event source, event ID and recurring patterns.")
+        if ($significant.Count -gt 0) {
+            $sources = @($significant | Group-Object ProviderName, Id | ForEach-Object { "$($_.Name) ($($_.Count)x)" }) -join "; "
+            Add-Check $checks (New-Check -Category "Events" -Name "System event errors" -Status "WARNING" -Details "Events that point to a crash, disk or hardware fault in the last $days day(s): $sources." -Recommendation "Look up these events first. Take a backup if they concern the disk.")
+        }
+        elseif ($events.Count -gt 0) {
+            Add-Check $checks (New-Check -Category "Events" -Name "System event errors" -Status "INFO" -Details "$($events.Count) error(s) in the System log in the last $days day(s), none of them known signs of a crash, disk or hardware fault." -Recommendation "Compare the times with when the problem occurred.")
         }
         else {
             Add-Check $checks (New-Check -Category "Events" -Name "System event errors" -Status "OK" -Details "No critical/error system events found in lookback window.")
         }
 
-        $events | Select-Object TimeCreated, ProviderName, Id, LevelDisplayName, Message
+        $ordinary = @($events | Where-Object { -not (Test-SignificantEvent $_) })
+        @($significant) + @($ordinary) |
+            Select-Object -First $Script:ScannerConfig.MaxEvents |
+            Select-Object TimeCreated, ProviderName, Id, LevelDisplayName, Message
     }
 
     $sections["Recent Application Events"] = Invoke-SafeSection -Name "Recent Application Events" -Checks $checks -Script {
-        $events = @(Get-WinEvent -FilterHashtable @{
-            LogName   = "Application"
-            Level     = 1, 2
-            StartTime = (Get-Date).AddDays(-1 * $Script:ScannerConfig.EventLookbackDays)
-        } -MaxEvents $Script:ScannerConfig.MaxEvents -ErrorAction Stop)
+        $events = @(Get-EventErrors -LogName "Application")
 
         if ($events.Count -gt 0) {
             Add-Check $checks (New-Check -Category "Events" -Name "Application event errors" -Status "INFO" -Details "$($events.Count) critical/error application event(s) found in the last $($Script:ScannerConfig.EventLookbackDays) day(s).")
@@ -957,7 +1152,7 @@ function Get-SystemScannerReport {
             Add-Check $checks (New-Check -Category "Events" -Name "Application event errors" -Status "OK" -Details "No critical/error application events found in lookback window.")
         }
 
-        $events | Select-Object TimeCreated, ProviderName, Id, LevelDisplayName, Message
+        $events | Select-Object -First $Script:ScannerConfig.MaxEvents | Select-Object TimeCreated, ProviderName, Id, LevelDisplayName, Message
     }
 
     $checksArray = @($checks)
@@ -974,7 +1169,7 @@ function Get-SystemScannerReport {
         TOTAL    = $checksArray.Count
     }
 
-    [PSCustomObject]@{
+    ConvertTo-PlainData -Value ([PSCustomObject]@{
         Meta        = [PSCustomObject]$meta
         Overall     = $overall
         HealthScore = $score
@@ -982,7 +1177,7 @@ function Get-SystemScannerReport {
         Counts      = [PSCustomObject]$counts
         Checks      = $checksArray | Sort-Object @{ Expression = { Get-StatusRank $_.Status }; Descending = $true }, Category, Name
         Sections    = $sections
-    }
+    })
 }
 
 # ============================================================
@@ -997,7 +1192,6 @@ function Convert-ReportToText {
         [switch]$Anonymized
     )
 
-    $sourceReport = $Report
     if ($Anonymized) {
         $Report = Get-PrivacySafeReport -Report $Report
     }
@@ -1027,7 +1221,7 @@ function Convert-ReportToText {
     [void]$lines.Add(" HEALTH SUMMARY")
     [void]$lines.Add("============================================================")
     [void]$lines.Add("Overall status   : $($Report.Overall)")
-    [void]$lines.Add("Health score     : $($Report.HealthScore)/100 (known checks)")
+    [void]$lines.Add("Health score     : $(Format-HealthScore $Report.HealthScore) (known checks)")
     [void]$lines.Add("Check coverage   : $($Report.CoveragePercent)%")
     [void]$lines.Add("Critical         : $($Report.Counts.CRITICAL)")
     [void]$lines.Add("Warnings         : $($Report.Counts.WARNING)")
@@ -1087,10 +1281,6 @@ function Convert-ReportToText {
 
     $text = $lines -join "`r`n"
 
-    if ($Anonymized) {
-        $text = Protect-ReportText -Text $text -Report $sourceReport
-    }
-
     return $text
 }
 
@@ -1102,7 +1292,6 @@ function Convert-ReportToHtml {
         [switch]$Anonymized
     )
 
-    $sourceReport = $Report
     if ($Anonymized) {
         $Report = Get-PrivacySafeReport -Report $Report
     }
@@ -1273,7 +1462,7 @@ pre { white-space: pre-wrap; padding: 14px 16px; margin: 0; color: var(--text); 
 <div class="header">
     <div class="brand">HAMMAD MIR</div>
     <div class="sub">IT Support System Scanner - $(if ($Anonymized) { 'SAFE-SHARE REPORT - review before sharing' } else { 'RAW LOCAL REPORT - may contain identifying data' })</div>
-    <div class="status $statusClass">STATUS: $($Report.Overall) | SCORE: $($Report.HealthScore)/100 | COVERAGE: $($Report.CoveragePercent)%</div>
+    <div class="status $statusClass">STATUS: $($Report.Overall) | SCORE: $(Format-HealthScore $Report.HealthScore) | COVERAGE: $($Report.CoveragePercent)%</div>
     <div class="sub">Health score uses known checks; coverage reflects how many checks returned usable data.</div>
 </div>
 <main>
@@ -1301,11 +1490,33 @@ pre { white-space: pre-wrap; padding: 14px 16px; margin: 0; color: var(--text); 
 </html>
 "@
 
-    if ($Anonymized) {
-        return Protect-ReportText -Text $html -Report $sourceReport
+    return $html
+}
+
+function Write-ReportFile {
+    param(
+        [Parameter(Mandatory)]
+        [object]$Report,
+
+        [Parameter(Mandatory)]
+        [string]$Format,
+
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [switch]$Anonymized
+    )
+
+    $content = switch ($Format) {
+        "TXT"  { Convert-ReportToText -Report $Report -Anonymized:$Anonymized }
+        "HTML" { Convert-ReportToHtml -Report $Report -Anonymized:$Anonymized }
+        "JSON" {
+            $data = if ($Anonymized) { Get-PrivacySafeReport -Report $Report } else { $Report }
+            $data | ConvertTo-Json -Depth 12
+        }
     }
 
-    return $html
+    $content | Out-File -FilePath $Path -Encoding UTF8
 }
 
 function Export-SystemScannerReport {
@@ -1331,25 +1542,7 @@ function Export-SystemScannerReport {
     foreach ($format in $Formats) {
         $path = Get-OutputPath -Directory $Directory -Format $format -Anonymized:$Anonymized
 
-        switch ($format) {
-            "TXT" {
-                Convert-ReportToText -Report $Report -Anonymized:$Anonymized | Out-File -FilePath $path -Encoding UTF8
-            }
-            "HTML" {
-                Convert-ReportToHtml -Report $Report -Anonymized:$Anonymized | Out-File -FilePath $path -Encoding UTF8
-            }
-            "JSON" {
-                if ($Anonymized) {
-                    $safeReport = Get-PrivacySafeReport -Report $Report
-                    $text = $safeReport | ConvertTo-Json -Depth 12
-                    Protect-ReportText -Text $text -Report $Report | Out-File -FilePath $path -Encoding UTF8
-                }
-                else {
-                    $Report | ConvertTo-Json -Depth 12 | Out-File -FilePath $path -Encoding UTF8
-                }
-            }
-        }
-
+        Write-ReportFile -Report $Report -Format $format -Path $path -Anonymized:$Anonymized
         [void]$written.Add($path)
     }
 
@@ -1497,23 +1690,12 @@ if ($Script:UseGui) {
 
         if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
 
-        switch ($Format) {
-            "TXT" {
-                Convert-ReportToText -Report $Report -Anonymized:$Anonymized | Out-File -FilePath $dialog.FileName -Encoding UTF8
-            }
-            "HTML" {
-                Convert-ReportToHtml -Report $Report -Anonymized:$Anonymized | Out-File -FilePath $dialog.FileName -Encoding UTF8
-            }
-            "JSON" {
-                if ($Anonymized) {
-                    $safeReport = Get-PrivacySafeReport -Report $Report
-                    $json = $safeReport | ConvertTo-Json -Depth 12
-                    Protect-ReportText -Text $json -Report $Report | Out-File -FilePath $dialog.FileName -Encoding UTF8
-                }
-                else {
-                    $Report | ConvertTo-Json -Depth 12 | Out-File -FilePath $dialog.FileName -Encoding UTF8
-                }
-            }
+        try {
+            Write-ReportFile -Report $Report -Format $Format -Path $dialog.FileName -Anonymized:$Anonymized
+        }
+        catch {
+            [System.Windows.Forms.MessageBox]::Show("The report was not saved:`n$($_.Exception.Message)", "IT Support System Scanner") | Out-Null
+            return
         }
 
         [System.Windows.Forms.MessageBox]::Show("Report saved:`n$($dialog.FileName)", "IT Support System Scanner") | Out-Null
@@ -1629,16 +1811,41 @@ if ($Script:UseGui) {
             return $button
         }
 
-        New-ScannerButton -Text "RESCAN" -X 12 -OnClick {
-            $rich.Clear()
-            Append-RichText -Box $rich -Text "Scanning system diagnostics..." -Color ([System.Drawing.Color]::Khaki)
-            $form.Refresh()
+        $script:Scanning = $false
 
-            $script:CurrentReport = Get-SystemScannerReport
-            $statusLabel.Text = "STATUS: $($script:CurrentReport.Overall) | SCORE: $($script:CurrentReport.HealthScore)/100 | COVERAGE: $($script:CurrentReport.CoveragePercent)%"
-            $statusLabel.ForeColor = Get-StatusColor $script:CurrentReport.Overall
-            Render-ReportInBox -Box $rich -Report $script:CurrentReport
-        } | Out-Null
+        # The scan runs on the window's own thread. Showing each step keeps the window responsive between steps.
+        $runScan = {
+            $script:Scanning = $true
+            $buttonPanel.Enabled = $false
+            $Script:ScannerConfig.OnSectionStart = {
+                param([string]$Section)
+                $statusLabel.Text = "SCANNING: $($Section.ToUpper())"
+                [System.Windows.Forms.Application]::DoEvents()
+            }
+
+            try {
+                $rich.Clear()
+                Append-RichText -Box $rich -Text "Scanning system diagnostics..." -Color ([System.Drawing.Color]::Khaki)
+                $statusLabel.ForeColor = [System.Drawing.Color]::Khaki
+                $form.Refresh()
+
+                $script:CurrentReport = Get-SystemScannerReport
+                $statusLabel.Text = "STATUS: $($script:CurrentReport.Overall) | SCORE: $(Format-HealthScore $script:CurrentReport.HealthScore) | COVERAGE: $($script:CurrentReport.CoveragePercent)%"
+                $statusLabel.ForeColor = Get-StatusColor $script:CurrentReport.Overall
+                Render-ReportInBox -Box $rich -Report $script:CurrentReport
+            }
+            catch {
+                $statusLabel.Text = "STATUS: SCAN FAILED"
+                [System.Windows.Forms.MessageBox]::Show("The scan failed:`n$($_.Exception.Message)", "IT Support System Scanner") | Out-Null
+            }
+            finally {
+                $Script:ScannerConfig.OnSectionStart = $null
+                $buttonPanel.Enabled = $true
+                $script:Scanning = $false
+            }
+        }
+
+        New-ScannerButton -Text "RESCAN" -X 12 -OnClick { & $runScan } | Out-Null
 
         New-ScannerButton -Text "RAW TXT" -X 142 -Width 86 -OnClick {
             if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "TXT" }
@@ -1670,7 +1877,7 @@ if ($Script:UseGui) {
                 $summary = @()
                 $summary += "IT Support System Scanner - Hammad Mir"
                 $summary += "Status: $($safe.Overall)"
-                $summary += "Health score: $($safe.HealthScore)/100"
+                $summary += "Health score: $(Format-HealthScore $safe.HealthScore)"
                 $summary += "Check coverage: $($safe.CoveragePercent)%"
                 $summary += "Critical: $($safe.Counts.CRITICAL)"
                 $summary += "Warnings: $($safe.Counts.WARNING)"
@@ -1681,21 +1888,13 @@ if ($Script:UseGui) {
                     Where-Object { $_.Status -in @("CRITICAL", "WARNING", "UNKNOWN") } |
                     ForEach-Object { "$(Get-StatusPrefix $_.Status) $($_.Name): $($_.Details)" }
 
-                $safeSummary = Protect-ReportText -Text ($summary -join "`r`n") -Report $script:CurrentReport
-                [System.Windows.Forms.Clipboard]::SetText($safeSummary)
+                [System.Windows.Forms.Clipboard]::SetText($summary -join "`r`n")
                 [System.Windows.Forms.MessageBox]::Show("Privacy-safe summary copied to clipboard.", "IT Support System Scanner") | Out-Null
             }
         } | Out-Null
 
-        $form.Add_Shown({
-            Append-RichText -Box $rich -Text "Scanning system diagnostics..." -Color ([System.Drawing.Color]::Khaki)
-            $form.Refresh()
-
-            $script:CurrentReport = Get-SystemScannerReport
-            $statusLabel.Text = "STATUS: $($script:CurrentReport.Overall) | SCORE: $($script:CurrentReport.HealthScore)/100 | COVERAGE: $($script:CurrentReport.CoveragePercent)%"
-            $statusLabel.ForeColor = Get-StatusColor $script:CurrentReport.Overall
-            Render-ReportInBox -Box $rich -Report $script:CurrentReport
-        })
+        $form.Add_Shown({ & $runScan })
+        $form.Add_FormClosing({ if ($script:Scanning) { $_.Cancel = $true } })
 
         [void]$form.ShowDialog()
     }
@@ -1793,10 +1992,11 @@ function Invoke-ScannerSelfTest {
 
 if ($SelfTest) {
     Invoke-ScannerSelfTest | Write-Host
-    exit
+    return
 }
 
 if ($NoGui) {
+    $Formats = Resolve-ExportFormats -Formats $Formats
     $report = Get-SystemScannerReport
 
     if (-not $ExportDirectory) {
@@ -1807,7 +2007,7 @@ if ($NoGui) {
 
     Write-Host (Get-HammadMirAsciiLogo)
     Write-Host "Status: $($report.Overall)"
-    Write-Host "Health score: $($report.HealthScore)/100"
+    Write-Host "Health score: $(Format-HealthScore $report.HealthScore)"
     Write-Host "Check coverage: $($report.CoveragePercent)%"
     Write-Host "Critical: $($report.Counts.CRITICAL)"
     Write-Host "Warnings: $($report.Counts.WARNING)"
@@ -1825,7 +2025,8 @@ if ($NoGui) {
         Write-Host "RAW MODE: this report may contain identifying or sensitive device information."
     }
 
-    exit
+    # "return", not "exit": exit would close the console when the script is started from a downloaded script block.
+    return
 }
 
 Show-SystemScannerGui
