@@ -8,10 +8,13 @@ $source = $source -replace '\[CmdletBinding\(\)\]\s*param\(\[string\]\$ScannerPa
 $env:COMPUTERNAME = "DEMO-PC"; $env:USERNAME = "demo"; $env:USERDOMAIN = "DEMO-PC"
 
 $demo = Get-Scan @{
+    FreeSpace = 35GB
     SystemEvents = @((New-FakeEvent "Microsoft-Windows-Kernel-Power" 41 1), (New-FakeEvent "EventLog" 6008))
     PendingPaths = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
     Devices = @([pscustomobject]@{ Name = "Camera"; PNPClass = "Camera"; Status = "Error"; ConfigManagerErrorCode = 22; DeviceID = "USB\1" })
 }
+$system = $demo.Sections["System"]
+$system.Manufacturer = "Example"; $system.Model = "Laptop 14"; $system.CPU = "Example 8-core processor"; $system.Motherboard = "Example board"; $system.BIOSSerial = "DEMO-0001"
 $names = @(Get-ScanStepNames)
 function Test-MotionAllowed { $true }
 function New-BackgroundScan {
@@ -25,14 +28,18 @@ $cap = @{ Window = $null; Clock = [Diagnostics.Stopwatch]::new(); Step = 0; Done
 function Get-Picture {
     param($Root, [double]$Scale)
     $b = New-Object System.Windows.Media.Imaging.RenderTargetBitmap([int]($Root.ActualWidth * $Scale), [int]($Root.ActualHeight * $Scale), (96 * $Scale), (96 * $Scale), [System.Windows.Media.PixelFormats]::Pbgra32)
-    $b.Render($Root)
+    $b.Render($Root); $b.Freeze()
+    return $b
+}
+function ConvertTo-Png {
+    param($b)
     $e = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
     $e.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($b))
     $m = New-Object IO.MemoryStream; $e.Save($m)
-    return , $m.ToArray()
+    return [Convert]::ToBase64String($m.ToArray())
 }
 $camera = New-Object System.Windows.Threading.DispatcherTimer([System.Windows.Threading.DispatcherPriority]::Background)
-$camera.Interval = [TimeSpan]::FromMilliseconds(50)
+$camera.Interval = [TimeSpan]::FromMilliseconds(30)
 $camera.Add_Tick({
     if (-not $cap.Window) {
         $cap.Window = [System.Windows.Interop.HwndSource]::CurrentSources | ForEach-Object { $_.RootVisual } | Where-Object { $_ -is [System.Windows.Window] } | Select-Object -First 1
@@ -51,6 +58,8 @@ $camera.Add_Tick({
 })
 $camera.Start()
 Show-SystemScannerGui
-"PNG demo-findings " + [Convert]::ToBase64String($script:Findings)
-"PNG demo-details " + [Convert]::ToBase64String($script:Details)
-foreach ($f in $frames) { "FRAME $($f[0]) " + [Convert]::ToBase64String($f[1]) }
+"PNG demo-findings " + (ConvertTo-Png $script:Findings)
+"PNG demo-details " + (ConvertTo-Png $script:Details)
+$last = ""
+foreach ($f in $frames) { $png = ConvertTo-Png $f[1]; if ($png -ne $last) { "FRAME $($f[0]) $png" }; $last = $png }
+"FRAMES captured: $($frames.Count)"

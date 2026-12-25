@@ -697,7 +697,7 @@ function Get-SystemScannerReport {
         $ramGb = [math]::Round($cs.TotalPhysicalMemory / 1GB, 2)
 
         if ($uptimeHours -gt $Script:ScannerConfig.UptimeWarningHours) {
-            Add-Check $checks (New-Check -Category "System" -Name "Uptime" -Status "WARNING" -Details "$uptimeHours hours since last boot." -Recommendation "Restart before deeper troubleshooting, especially for update, driver or performance issues.")
+            Add-Check $checks (New-Check -Category "System" -Name "Uptime" -Status "WARNING" -Details "$uptimeHours hours since last boot." -Recommendation "Choose Restart, not Shut down. With fast startup, shutting down does not reset Windows completely.")
         }
         else {
             Add-Check $checks (New-Check -Category "System" -Name "Uptime" -Status "OK" -Details "$uptimeHours hours since last boot.")
@@ -736,11 +736,11 @@ function Get-SystemScannerReport {
             [PSCustomObject]@{ PendingReboot = $false; Evidence = $evidence[0] }
         }
         elseif ($evidence.Count -gt 0) {
-            Add-Check $checks (New-Check -Category "System" -Name "Pending reboot" -Status "WARNING" -Details "Windows has pending reboot evidence." -Recommendation "Restart machine before continuing troubleshooting.")
+            Add-Check $checks (New-Check -Category "System" -Name "Pending reboot" -Status "WARNING" -Details "Windows is waiting for a restart." -Recommendation "Restart the PC before you troubleshoot further.")
             [PSCustomObject]@{ PendingReboot = $true; Evidence = ($evidence -join "; ") }
         }
         else {
-            Add-Check $checks (New-Check -Category "System" -Name "Pending reboot" -Status "OK" -Details "No pending reboot evidence found.")
+            Add-Check $checks (New-Check -Category "System" -Name "Pending reboot" -Status "OK" -Details "Windows is not waiting for a restart.")
             [PSCustomObject]@{ PendingReboot = $false; Evidence = "None" }
         }
     }
@@ -1045,16 +1045,16 @@ function Get-SystemScannerReport {
         $faultyDevices = @($problemDevices | Where-Object { $_.ConfigManagerErrorCode -ne 22 })
 
         if ($problemDevices.Count -gt 0 -and $faultyDevices.Count -eq 0) {
-            Add-Check $checks (New-Check -Category "Devices" -Name "Driver/device problems" -Status "INFO" -Details "$($problemDevices.Count) device(s) are disabled. No other device errors found.")
+            Add-Check $checks (New-Check -Category "Devices" -Name "Driver/device problems" -Status "INFO" -Details "$($problemDevices.Count) device(s) are turned off in Device Manager. No other device errors found.")
             $problemDevices | Select-Object Name, PNPClass, Status, ConfigManagerErrorCode, DeviceID
         }
         elseif ($problemDevices.Count -gt 0) {
-            Add-Check $checks (New-Check -Category "Devices" -Name "Driver/device problems" -Status "WARNING" -Details "$($faultyDevices.Count) device(s) have a real Device Manager error code." -Recommendation "Open Device Manager and inspect devices with non-zero ConfigManagerErrorCode.")
+            Add-Check $checks (New-Check -Category "Devices" -Name "Driver/device problems" -Status "WARNING" -Details "$($faultyDevices.Count) device(s) have an error in Device Manager." -Recommendation "Open Device Manager and look for devices with a warning sign. The error codes are under Device Manager Problems.")
             $problemDevices | Select-Object Name, PNPClass, Status, ConfigManagerErrorCode, DeviceID
         }
         else {
-            Add-Check $checks (New-Check -Category "Devices" -Name "Driver/device problems" -Status "OK" -Details "No devices with real Device Manager error codes found.")
-            "No devices with real Device Manager error codes found."
+            Add-Check $checks (New-Check -Category "Devices" -Name "Driver/device problems" -Status "OK" -Details "No device errors in Device Manager.")
+            "No device errors in Device Manager."
         }
     }
 
@@ -1093,7 +1093,7 @@ function Get-SystemScannerReport {
             Add-Check $checks (New-Check -Category "Security" -Name "Local administrators" -Status "WARNING" -Details "$($members.Count) local administrator member(s) found." -Recommendation "Review local administrator membership.")
         }
         else {
-            Add-Check $checks (New-Check -Category "Security" -Name "Local administrators" -Status "INFO" -Details "$($members.Count) local administrator member(s) found.")
+            Add-Check $checks (New-Check -Category "Security" -Name "Local administrators" -Status "INFO" -Details "$($members.Count) member(s) in the local administrators group.")
         }
 
         $members
@@ -1222,18 +1222,18 @@ function Get-VerdictText {
 }
 
 function Get-FactsText {
-    param(
-        [Parameter(Mandatory)][object]$Report,
-        [switch]$WithoutScore
-    )
+    param([Parameter(Mandatory)][object]$Report)
 
-    $facts = @($Report.Meta.ComputerName)
+    $computer = @($Report.Meta.ComputerName)
     $system = @(Get-ReportSection -Report $Report -Name "System")[0]
-    if ($null -ne $system -and $system.PSObject.Properties.Name -contains "OS") { $facts += $system.OS }
-    if (-not $WithoutScore) { $facts += "Health score $(Format-HealthScore $Report.HealthScore)" }
-    $facts += "$($Report.Counts.TOTAL - $Report.Counts.UNKNOWN) of $($Report.Counts.TOTAL) checks returned data"
-    $facts += "Scanned $($Report.Meta.GeneratedAt)"
-    return $facts -join "  $([char]0x00B7)  "
+    if ($null -ne $system -and $system.PSObject.Properties.Name -contains "OS") { $computer += $system.OS -replace "^Microsoft ", "" }
+
+    $dot = "  $([char]0x00B7)  "
+    [PSCustomObject]@{
+        Computer = $computer -join $dot
+        Scan     = "$($Report.Counts.TOTAL - $Report.Counts.UNKNOWN) of $($Report.Counts.TOTAL) checks returned data$($dot)Scanned $($Report.Meta.GeneratedAt)"
+        Score    = "Health score $(Format-HealthScore $Report.HealthScore)"
+    }
 }
 
 function Get-FindingViews {
@@ -1273,7 +1273,8 @@ function Get-SummaryText {
 
     if ($Anonymized) { $Report = Get-PrivacySafeReport -Report $Report }
 
-    $lines = @("IT Support System Scanner", (Get-VerdictText -Report $Report), (Get-FactsText -Report $Report), "")
+    $facts = Get-FactsText -Report $Report
+    $lines = @("IT Support System Scanner", (Get-VerdictText -Report $Report), $facts.Score, $facts.Computer, $facts.Scan, "")
     foreach ($check in @($Report.Checks | Where-Object { $_.Status -in @("CRITICAL", "WARNING", "UNKNOWN") })) {
         $lines += "$(Get-StatusPrefix $check.Status) $($check.Name): $($check.Details)"
     }
@@ -1439,7 +1440,8 @@ function Convert-ReportToHtml {
     }
 
     $verdict = [System.Net.WebUtility]::HtmlEncode((Get-VerdictText -Report $Report))
-    $facts = [System.Net.WebUtility]::HtmlEncode((Get-FactsText -Report $Report))
+    $facts = Get-FactsText -Report $Report
+    $facts = @($facts.Computer, "$($facts.Score). $($facts.Scan)" | ForEach-Object { [System.Net.WebUtility]::HtmlEncode($_) }) -join "<br>"
     $privacy = if ($Anonymized) { "Safe-share report: names and addresses are hidden. Read it before you share it." } else { "Full report: may contain names, addresses and serial numbers." }
 
     $html = @"
@@ -1742,7 +1744,7 @@ function Get-WindowXaml {
     </Style>
 
     <DataTemplate x:Key="FindingRow">
-      <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="20,14">
+      <Border x:Name="Row" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="20,14">
         <Grid>
           <Grid.ColumnDefinitions><ColumnDefinition Width="116"/><ColumnDefinition/></Grid.ColumnDefinitions>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Top">
@@ -1761,6 +1763,7 @@ function Get-WindowXaml {
         <DataTrigger Binding="{Binding Level}" Value="Warning"><Setter TargetName="Level" Property="Foreground" Value="#8A5000"/><Setter TargetName="Icon" Property="Data" Value="{StaticResource IconWarning}"/></DataTrigger>
         <DataTrigger Binding="{Binding Level}" Value="Passed"><Setter TargetName="Level" Property="Foreground" Value="#1D6B3E"/><Setter TargetName="Icon" Property="Data" Value="{StaticResource IconPassed}"/></DataTrigger>
         <DataTrigger Binding="{Binding Level}" Value="No data"><Setter TargetName="Icon" Property="Data" Value="{StaticResource IconNoData}"/></DataTrigger>
+        <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}"><Setter TargetName="Row" Property="BorderThickness" Value="0"/></DataTrigger>
         <DataTrigger Binding="{Binding Action}" Value=""><Setter TargetName="Action" Property="Visibility" Value="Collapsed"/></DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
@@ -1813,21 +1816,21 @@ function Get-WindowXaml {
     <TabControl x:Name="Tabs" Background="Transparent" BorderThickness="0" Padding="0" Margin="28,6,0,0">
       <TabItem Header="Findings">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
-          <StackPanel Margin="0,4,28,28">
+          <StackPanel Margin="0,4,28,20">
             <WrapPanel x:Name="Steps" Margin="0,14,0,0"/>
-            <Border x:Name="FindingsPanel" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" ClipToBounds="True" Margin="0,12,0,0" Visibility="Collapsed">
-              <ItemsControl x:Name="Findings" ItemTemplate="{StaticResource FindingRow}" Focusable="False" Margin="0,-1,0,0"/>
+            <Border x:Name="FindingsPanel" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" Margin="0,12,0,0" Visibility="Collapsed">
+              <ItemsControl x:Name="Findings" ItemTemplate="{StaticResource FindingRow}" Focusable="False"/>
             </Border>
             <Button x:Name="PassedButton" Style="{StaticResource PlainButton}" Margin="0,18,0,4" HorizontalAlignment="Left" Visibility="Collapsed"/>
-            <Border x:Name="PassedPanel" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" ClipToBounds="True" Margin="0,10,0,0" Visibility="Collapsed">
-              <ItemsControl x:Name="Passed" ItemTemplate="{StaticResource FindingRow}" Focusable="False" Margin="0,-1,0,0"/>
+            <Border x:Name="PassedPanel" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" Margin="0,10,0,0" Visibility="Collapsed">
+              <ItemsControl x:Name="Passed" ItemTemplate="{StaticResource FindingRow}" Focusable="False"/>
             </Border>
           </StackPanel>
         </ScrollViewer>
       </TabItem>
       <TabItem Header="System details">
         <DockPanel Margin="0,14,0,0">
-          <ListBox x:Name="SectionList" DockPanel.Dock="Left" Width="216" Background="Transparent" BorderThickness="0" Margin="-10,0,20,16" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+          <ListBox x:Name="SectionList" DockPanel.Dock="Left" Width="216" Background="Transparent" BorderThickness="0" Margin="0,0,20,16" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
           <ScrollViewer x:Name="DetailScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
             <ItemsControl x:Name="Details" ItemTemplate="{StaticResource DetailGroup}" Focusable="False" Margin="0,0,28,28"/>
           </ScrollViewer>
@@ -2033,7 +2036,8 @@ function Show-SystemScannerGui {
         $passed = @($views | Where-Object { $_.Level -eq "Passed" })
         $state.PassedCount = $passed.Count
         $ui.Verdict.Text = Get-VerdictText -Report $state.Report
-        $ui.Facts.Text = Get-FactsText -Report $state.Report -WithoutScore
+        $facts = Get-FactsText -Report $state.Report
+        $ui.Facts.Text = "$($facts.Computer)`n$($facts.Scan)"
 
         $score = $state.Report.HealthScore
         $color = switch ($state.Report.Overall) { "CRITICAL" { "#B3261E" } "WARNING" { "#C27A12" } "OK" { "#1D6B3E" } default { "#55616D" } }

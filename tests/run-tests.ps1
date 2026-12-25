@@ -57,6 +57,7 @@ function New-Machine {
         Hotfixes = @([pscustomobject]@{ HotFixID = "KB5000001"; Description = "Security Update"; InstalledOn = (Get-Date).AddDays(-10); InstalledBy = "NT AUTHORITY\SYSTEM" })
         Devices = @([pscustomobject]@{ Name = "Keyboard"; PNPClass = "Keyboard"; Status = "OK"; ConfigManagerErrorCode = 0; DeviceID = "HID\1" })
         ServicesStopped = @()
+        FreeSpace = 300GB
         AllFail = $false
     }
 }
@@ -86,7 +87,7 @@ function Get-CimInstance {
         "Win32_BIOS" { [pscustomobject]@{ SMBIOSBIOSVersion = "1.0"; SerialNumber = "SERIAL-9" } }
         "Win32_BaseBoard" { [pscustomobject]@{ Manufacturer = "ACME"; Product = "B1" } }
         "Win32_VideoController" { [pscustomobject]@{ Name = "GPU"; DriverVersion = "32.0.15.6094"; AdapterRAM = [uint32]4293918720; Status = "OK"; CurrentHorizontalResolution = 1920; CurrentVerticalResolution = 1080 } }
-        "Win32_LogicalDisk" { [pscustomobject]@{ DeviceID = "C:"; FreeSpace = 300GB; Size = 500GB; VolumeName = "System"; FileSystem = "NTFS" } }
+        "Win32_LogicalDisk" { [pscustomobject]@{ DeviceID = "C:"; FreeSpace = $script:Machine.FreeSpace; Size = 500GB; VolumeName = "System"; FileSystem = "NTFS" } }
         "Win32_PnPEntity" { $script:Machine.Devices }
         "Win32_Battery" { }
         { $_ -like "Win32_NetworkAdapter*" } { $script:Machine.Adapters }
@@ -198,6 +199,8 @@ try {
     $failed = Get-Scan @{ AllFail = $true }
     Test-That "a scan that read almost nothing has no health score" { $null -eq $failed.HealthScore -and $failed.Overall -eq "UNKNOWN" }
     Test-That "a scan that read almost nothing still renders" { (Convert-ReportToText -Report $failed) -match "n/a" -and (Convert-ReportToHtml -Report $failed) -match "n/a" }
+
+    Test-That "7% free disk space is CRITICAL" { (Get-CheckStatus (Get-Scan @{ FreeSpace = 35GB }) "Disk space (C:)") -eq "CRITICAL" }
 
     # ---- Exports ----
     $shared = Get-Scan @{ PendingPaths = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"); Antivirus = @($otherAv); SystemEvents = @(New-FakeEvent "disk" 7) }
