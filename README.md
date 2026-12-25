@@ -79,7 +79,9 @@ Run:
 .\main.ps1
 ```
 
-The Windows Forms interface provides the diagnostic report together with export and rescan controls.
+The window shows the problems first, each with a suggested next step. Checks that passed are folded away, and **System details** holds the full data. From the window you can scan again, copy a summary for a support case, and save the report as HTML, TXT or JSON.
+
+**Hide names and addresses when saving or copying** is on by default. Read the result before you share it.
 
 ---
 

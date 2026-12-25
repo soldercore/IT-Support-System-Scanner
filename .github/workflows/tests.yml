@@ -51,12 +51,6 @@ jobs:
         shell: powershell
         run: .\tests\gui-smoke.ps1
 
-      - name: Temporary, show the screenshots in the log
-        if: ${{ !cancelled() }}
-        shell: powershell
-        run: |
-          foreach ($name in "findings", "details") { if (Test-Path gui\$name.png) { "PNG $name " + [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path gui\$name.png))) } }
-
       - uses: actions/upload-artifact@v4
         if: always()
         with:

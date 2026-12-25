@@ -1604,6 +1604,7 @@ function Get-WindowXaml {
     </Style>
 
     <Style TargetType="TabItem">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="TabItem">
@@ -1706,6 +1707,10 @@ function Get-WindowXaml {
 
 function Show-SystemScannerGui {
     $window = [System.Windows.Markup.XamlReader]::Parse((Get-WindowXaml))
+    # Fit on small screens, where the default size would end up behind the taskbar.
+    $window.Height = [math]::Min($window.Height, [System.Windows.SystemParameters]::WorkArea.Height)
+    $window.Width = [math]::Min($window.Width, [System.Windows.SystemParameters]::WorkArea.Width)
+
     $ui = @{}
     foreach ($name in "ScanButton", "CopyButton", "SaveButton", "SafeCheck", "Verdict", "Facts", "Progress", "Notice", "Findings", "PassedButton", "Passed", "SectionList", "DetailScroll", "Details") {
         $ui[$name] = $window.FindName($name)
