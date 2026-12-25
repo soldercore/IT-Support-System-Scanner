@@ -16,10 +16,10 @@ Made for helpdesk, endpoint support and first-line troubleshooting. One PowerShe
 Open PowerShell and paste:
 
 ```powershell
-irm https://raw.githubusercontent.com/soldercore/IT-Support-System-Scanner/v5.1.0/main.ps1 | iex
+irm https://raw.githubusercontent.com/soldercore/IT-Support-System-Scanner/main/main.ps1 | iex
 ```
 
-This downloads version 5.1.0 and runs it. Newer versions are listed under [Releases](https://github.com/soldercore/IT-Support-System-Scanner/releases). To read the code first:
+This downloads the current `main.ps1` and runs it. To read the code first:
 
 ```powershell
 git clone https://github.com/soldercore/IT-Support-System-Scanner.git
@@ -83,7 +83,7 @@ Free text can still hold something unexpected, so read a report before you send 
 To use parameters without saving the script:
 
 ```powershell
-$scanner = [scriptblock]::Create((irm https://raw.githubusercontent.com/soldercore/IT-Support-System-Scanner/v5.1.0/main.ps1))
+$scanner = [scriptblock]::Create((irm https://raw.githubusercontent.com/soldercore/IT-Support-System-Scanner/main/main.ps1))
 & $scanner -NoGui -Formats HTML -Anonymized
 ```
 
