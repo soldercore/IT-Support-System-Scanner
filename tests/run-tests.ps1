@@ -11,12 +11,13 @@
     powershell.exe -NoProfile -File .\tests\run-tests.ps1
 #>
 [CmdletBinding()]
-param(
-    [string]$ScannerPath = (Join-Path (Split-Path -Parent $PSScriptRoot) "main.ps1")
-)
+param([string]$ScannerPath)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+# Not a parameter default: $PSScriptRoot is empty there in Windows PowerShell 5.1.
+if (-not $ScannerPath) { $ScannerPath = Join-Path (Split-Path -Parent $PSScriptRoot) "main.ps1" }
 
 # ---- Load main.ps1: its settings and every function outside the GUI block ----
 $parseErrors = $null
@@ -227,6 +228,18 @@ try {
         Test-That "IPv6 address $address is redacted" { (& $protect "at $address now") -match "^at \[IPV6-REDACTED\](%12)? now$" }
     }
     Test-That "clock times are not taken for addresses" { (& $protect "2026-12-25 04:18:21") -eq "2026-12-25 04:18:21" }
+
+    # ---- Background scan, used by the window ----
+    Test-That "a scan in the background gives a full report" {
+        $script:Machine = New-Machine
+        $shell = New-BackgroundScan
+        try {
+            $shell.Runspace.SessionStateProxy.SetVariable("Machine", $script:Machine)
+            $report = @($shell.EndInvoke($shell.BeginInvoke()))[0]
+            $report.Overall -eq "OK" -and $report.CoveragePercent -eq 100
+        }
+        finally { $shell.Runspace.Dispose(); $shell.Dispose() }
+    }
 
     # ---- Command line ----
     Test-That "formats given as one comma-separated string are accepted" { ((Resolve-ExportFormats -Formats "txt,HTML, json") -join ",") -eq "TXT,HTML,JSON" }

@@ -92,7 +92,7 @@ $Script:ScannerConfig = [ordered]@{
     UpdateWarningDays    = 45
     OutputBaseName       = "IT-Support-System-Report"
     RunStamp             = Get-Date -Format "yyyyMMdd-HHmmss"
-    OnSectionStart       = $null
+    CurrentSection       = ""
     # System log errors that point to a real fault. Most other errors also occur on healthy machines.
     SignificantEvents    = @(
         @{ Provider = "Microsoft-Windows-Kernel-Power"; Ids = @(41) },
@@ -176,7 +176,8 @@ function Invoke-SafeSection {
         throw "Checks list is null."
     }
 
-    if ($null -ne $Script:ScannerConfig.OnSectionStart) { & $Script:ScannerConfig.OnSectionStart $Name }
+    # The window reads this while a scan is running.
+    $Script:ScannerConfig.CurrentSection = $Name
 
     try {
         & $Script
@@ -1180,6 +1181,23 @@ function Get-SystemScannerReport {
     })
 }
 
+# Prepares a scan in its own runspace, with this script's functions and settings. The caller starts it.
+function New-BackgroundScan {
+    $state = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($function in (Get-ChildItem -Path Function:)) {
+        $state.Commands.Add([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new($function.Name, $function.Definition))
+    }
+    $state.Variables.Add([System.Management.Automation.Runspaces.SessionStateVariableEntry]::new("ScannerConfig", $Script:ScannerConfig, ""))
+
+    $runspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($state)
+    $runspace.Open()
+
+    $shell = [System.Management.Automation.PowerShell]::Create()
+    $shell.Runspace = $runspace
+    [void]$shell.AddScript('Set-StrictMode -Version Latest; $ErrorActionPreference = "Stop"; Get-SystemScannerReport')
+    return $shell
+}
+
 # ============================================================
 # RENDERING
 # ============================================================
@@ -1811,25 +1829,32 @@ if ($Script:UseGui) {
             return $button
         }
 
-        $script:Scanning = $false
+        # The scan runs in the background so that the window stays responsive. A timer on the window's own
+        # thread shows the current step and picks up the report when it is ready.
+        $scan = @{ Shell = $null; Handle = $null }
+        $timer = New-Object System.Windows.Forms.Timer
+        $timer.Interval = 100
 
-        # The scan runs on the window's own thread. Showing each step keeps the window responsive between steps.
-        $runScan = {
-            $script:Scanning = $true
+        $startScan = {
             $buttonPanel.Enabled = $false
-            $Script:ScannerConfig.OnSectionStart = {
-                param([string]$Section)
-                $statusLabel.Text = "SCANNING: $($Section.ToUpper())"
-                [System.Windows.Forms.Application]::DoEvents()
+            $statusLabel.ForeColor = [System.Drawing.Color]::Khaki
+            $rich.Clear()
+            Append-RichText -Box $rich -Text "Scanning system diagnostics..." -Color ([System.Drawing.Color]::Khaki)
+            $Script:ScannerConfig.CurrentSection = "Starting"
+            $scan.Shell = New-BackgroundScan
+            $scan.Handle = $scan.Shell.BeginInvoke()
+            $timer.Start()
+        }
+
+        $timer.Add_Tick({
+            if (-not $scan.Handle.IsCompleted) {
+                $statusLabel.Text = "SCANNING: $($Script:ScannerConfig.CurrentSection.ToUpper())"
+                return
             }
 
+            $timer.Stop()
             try {
-                $rich.Clear()
-                Append-RichText -Box $rich -Text "Scanning system diagnostics..." -Color ([System.Drawing.Color]::Khaki)
-                $statusLabel.ForeColor = [System.Drawing.Color]::Khaki
-                $form.Refresh()
-
-                $script:CurrentReport = Get-SystemScannerReport
+                $script:CurrentReport = @($scan.Shell.EndInvoke($scan.Handle))[0]
                 $statusLabel.Text = "STATUS: $($script:CurrentReport.Overall) | SCORE: $(Format-HealthScore $script:CurrentReport.HealthScore) | COVERAGE: $($script:CurrentReport.CoveragePercent)%"
                 $statusLabel.ForeColor = Get-StatusColor $script:CurrentReport.Overall
                 Render-ReportInBox -Box $rich -Report $script:CurrentReport
@@ -1839,13 +1864,14 @@ if ($Script:UseGui) {
                 [System.Windows.Forms.MessageBox]::Show("The scan failed:`n$($_.Exception.Message)", "IT Support System Scanner") | Out-Null
             }
             finally {
-                $Script:ScannerConfig.OnSectionStart = $null
+                $scan.Shell.Runspace.Dispose()
+                $scan.Shell.Dispose()
+                $scan.Shell = $null
                 $buttonPanel.Enabled = $true
-                $script:Scanning = $false
             }
-        }
+        })
 
-        New-ScannerButton -Text "RESCAN" -X 12 -OnClick { & $runScan } | Out-Null
+        New-ScannerButton -Text "RESCAN" -X 12 -OnClick { & $startScan } | Out-Null
 
         New-ScannerButton -Text "RAW TXT" -X 142 -Width 86 -OnClick {
             if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "TXT" }
@@ -1893,8 +1919,12 @@ if ($Script:UseGui) {
             }
         } | Out-Null
 
-        $form.Add_Shown({ & $runScan })
-        $form.Add_FormClosing({ if ($script:Scanning) { $_.Cancel = $true } })
+        $form.Add_Shown({ & $startScan })
+        $form.Add_FormClosed({
+            $timer.Stop()
+            # Closing the window during a scan: ask it to stop, without waiting for Windows to answer.
+            if ($null -ne $scan.Shell) { [void]$scan.Shell.BeginStop($null, $null) }
+        })
 
         [void]$form.ShowDialog()
     }
