@@ -170,8 +170,10 @@ try {
     Test-That "a virtual adapter without gateway does not break the network section" { @($virtual.Sections["Network"]).Count -eq 2 -and (Get-CheckStatus $virtual "Default gateway") -eq "OK" -and $virtual.HealthScore -eq 100 }
     $noGateway = Get-Scan @{ IPConfig = @($hostOnly) }
     Test-That "no gateway on any adapter gives WARNING" { (Get-CheckStatus $noGateway "Default gateway") -eq "WARNING" }
-    $apipa = (New-Machine).IPConfig[0]; $apipa.IPv4Address = @([pscustomobject]@{ IPAddress = "169.254.10.4"; PrefixLength = 16 })
-    Test-That "a 169.254 address gives WARNING" { (Get-CheckStatus (Get-Scan @{ IPConfig = @($apipa) }) "DHCP address*") -eq "WARNING" }
+    $unusedPort = [pscustomobject]@{ InterfaceAlias = "Ethernet 2"; IPv4Address = @([pscustomobject]@{ IPAddress = "169.254.10.4"; PrefixLength = 16 }); IPv4DefaultGateway = $null; DNSServer = @() }
+    Test-That "a 169.254 address gives WARNING" { (Get-CheckStatus (Get-Scan @{ IPConfig = @($unusedPort) }) "DHCP address*") -eq "WARNING" }
+
+    Test-That "a 169.254 address on an unused port gives INFO" { (Get-CheckStatus (Get-Scan @{ IPConfig = @((New-Machine).IPConfig[0], $unusedPort) }) "DHCP address*") -eq "INFO" }
 
     $otherAv = [pscustomobject]@{ displayName = "Other AV"; pathToSignedProductExe = "C:\ProgramData\Other\av.exe"; productState = 266240 }
     Test-That "Defender off with another active antivirus is not CRITICAL" { (Get-CheckStatus (Get-Scan @{ RealTime = $false; Antivirus = @($otherAv) }) "Defender realtime protection") -eq "INFO" }
@@ -181,6 +183,8 @@ try {
     Test-That "ordinary system errors give INFO" { (Get-CheckStatus (Get-Scan @{ SystemEvents = @(New-FakeEvent "Service Control Manager" 7031) }) "System event errors") -eq "INFO" }
     Test-That "a disk error gives WARNING" { (Get-CheckStatus (Get-Scan @{ SystemEvents = @(New-FakeEvent "disk" 7) }) "System event errors") -eq "WARNING" }
     Test-That "an unexpected shutdown gives WARNING" { (Get-CheckStatus (Get-Scan @{ SystemEvents = @(New-FakeEvent "Microsoft-Windows-Kernel-Power" 41 1) }) "System event errors") -eq "WARNING" }
+    $shutdowns = Get-Scan @{ SystemEvents = @((New-FakeEvent "EventLog" 6008), (New-FakeEvent "Microsoft-Windows-Kernel-Power" 41 1), (New-FakeEvent "EventLog" 6008), (New-FakeEvent "Microsoft-Windows-Kernel-Power" 41 1)) }
+    Test-That "one shutdown logged twice is counted once" { @($shutdowns.Checks | Where-Object { $_.Name -eq "System event errors" })[0].Details -like "*2 x unexpected shutdown (event 41, 6008)*" }
     Test-That "a hotfix without a date does not hide a dated one" { (Get-CheckStatus (Get-Scan @{ Hotfixes = @([pscustomobject]@{ HotFixID = "KB1"; Description = "Update"; InstalledOn = $null; InstalledBy = "" }, (New-Machine).Hotfixes[0]) }) "Latest reported hotfix") -eq "OK" }
     $disabled = [pscustomobject]@{ Name = "Camera"; PNPClass = "Camera"; Status = "Error"; ConfigManagerErrorCode = 22; DeviceID = "USB\1" }
     Test-That "a device the user disabled gives INFO" { (Get-CheckStatus (Get-Scan @{ Devices = @($disabled) }) "Driver/device problems") -eq "INFO" }
@@ -228,6 +232,14 @@ try {
         Test-That "IPv6 address $address is redacted" { (& $protect "at $address now") -match "^at \[IPV6-REDACTED\](%12)? now$" }
     }
     Test-That "clock times are not taken for addresses" { (& $protect "2026-12-25 04:18:21") -eq "2026-12-25 04:18:21" }
+
+    # ---- Texts in the window ----
+    Test-That "the verdict counts problems" { (Get-VerdictText -Report $shared) -eq "2 warnings" -and (Get-VerdictText -Report $healthy) -eq "No problems found" }
+    Test-That "a scan with little data is not called problem-free" { (Get-VerdictText -Report $failed) -eq "Too few checks returned data" }
+    Test-That "every check is shown once in the window" { @(Get-FindingViews -Report $shared).Count -eq $shared.Counts.TOTAL }
+    Test-That "every section can be shown in the window" { @(Get-ReportSectionNames -Report $shared | Where-Object { @(Get-SectionView -Report $shared -Name $_).Count -eq 0 }).Count -eq 0 }
+    Test-That "the copied summary hides names" { (Get-SummaryText -Report $shared -Anonymized) -notmatch "PC-OLA" -and (Get-SummaryText -Report $shared) -match "PC-OLA" }
+    Test-That "the window layout is valid XML" { $null -ne ([xml](Get-WindowXaml)).Window }
 
     # ---- Background scan, used by the window ----
     Test-That "a scan in the background gives a full report" {

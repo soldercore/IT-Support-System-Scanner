@@ -62,17 +62,7 @@ if ($Script:UseGui -and [System.Threading.Thread]::CurrentThread.GetApartmentSta
 }
 
 if ($Script:UseGui) {
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
-    Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public static class NativeMethods {
-    [DllImport("user32.dll")]
-    public static extern bool HideCaret(IntPtr hWnd);
-}
-"@
-    [System.Windows.Forms.Application]::EnableVisualStyles()
+    Add-Type -AssemblyName PresentationFramework
 }
 
 # ============================================================
@@ -95,13 +85,13 @@ $Script:ScannerConfig = [ordered]@{
     CurrentSection       = ""
     # System log errors that point to a real fault. Most other errors also occur on healthy machines.
     SignificantEvents    = @(
-        @{ Provider = "Microsoft-Windows-Kernel-Power"; Ids = @(41) },
-        @{ Provider = "EventLog"; Ids = @(6008) },
-        @{ Provider = "Microsoft-Windows-WER-SystemErrorReporting"; Ids = @(1001) },
-        @{ Provider = "disk"; Ids = @(7, 11, 51) },
-        @{ Provider = "Ntfs"; Ids = @(55) },
-        @{ Provider = "Microsoft-Windows-Ntfs"; Ids = @(55) },
-        @{ Provider = "Microsoft-Windows-WHEA-Logger"; Ids = @(1, 18, 20, 46, 47) }
+        @{ Provider = "Microsoft-Windows-Kernel-Power"; Ids = @(41); Label = "unexpected shutdown" },
+        @{ Provider = "EventLog"; Ids = @(6008); Label = "unexpected shutdown" },
+        @{ Provider = "Microsoft-Windows-WER-SystemErrorReporting"; Ids = @(1001); Label = "blue screen" },
+        @{ Provider = "disk"; Ids = @(7, 11, 51); Label = "disk error" },
+        @{ Provider = "Ntfs"; Ids = @(55); Label = "file system error" },
+        @{ Provider = "Microsoft-Windows-Ntfs"; Ids = @(55); Label = "file system error" },
+        @{ Provider = "Microsoft-Windows-WHEA-Logger"; Ids = @(1, 18, 20, 46, 47); Label = "hardware error" }
     )
     ImportantServices    = @(
         @{ Name = "EventLog"; Critical = $true;  Label = "Windows Event Log" },
@@ -570,13 +560,13 @@ function Get-EventErrors {
     }
 }
 
-function Test-SignificantEvent {
+# What a known fault event means, or nothing for ordinary errors.
+function Get-SignificantEventLabel {
     param([object]$LogEvent)
 
     foreach ($rule in $Script:ScannerConfig.SignificantEvents) {
-        if ($LogEvent.ProviderName -eq $rule.Provider -and $rule.Ids -contains $LogEvent.Id) { return $true }
+        if ($LogEvent.ProviderName -eq $rule.Provider -and $rule.Ids -contains $LogEvent.Id) { return $rule.Label }
     }
-    return $false
 }
 
 # Names of active antivirus products other than Defender. Empty where Security Center does not exist (Windows Server).
@@ -761,13 +751,13 @@ function Get-SystemScannerReport {
                 $freePercent = if ($_.Size -gt 0) { [math]::Round(($_.FreeSpace / $_.Size) * 100, 0) } else { 0 }
 
                 if ($freePercent -lt $Script:ScannerConfig.DiskCriticalPercent) {
-                    Add-Check $checks (New-Check -Category "Disk" -Name "Disk space $($_.DeviceID)" -Status "CRITICAL" -Details "$freePercent% free on $($_.DeviceID)." -Recommendation "Free disk space immediately. Low disk space can break updates, profiles, apps and logging.")
+                    Add-Check $checks (New-Check -Category "Disk" -Name "Disk space ($($_.DeviceID))" -Status "CRITICAL" -Details "$freePercent% free on $($_.DeviceID)." -Recommendation "Free disk space immediately. Low disk space can break updates, profiles, apps and logging.")
                 }
                 elseif ($freePercent -lt $Script:ScannerConfig.DiskWarningPercent) {
-                    Add-Check $checks (New-Check -Category "Disk" -Name "Disk space $($_.DeviceID)" -Status "WARNING" -Details "$freePercent% free on $($_.DeviceID)." -Recommendation "Clean up disk space soon.")
+                    Add-Check $checks (New-Check -Category "Disk" -Name "Disk space ($($_.DeviceID))" -Status "WARNING" -Details "$freePercent% free on $($_.DeviceID)." -Recommendation "Clean up disk space soon.")
                 }
                 else {
-                    Add-Check $checks (New-Check -Category "Disk" -Name "Disk space $($_.DeviceID)" -Status "OK" -Details "$freePercent% free on $($_.DeviceID).")
+                    Add-Check $checks (New-Check -Category "Disk" -Name "Disk space ($($_.DeviceID))" -Status "OK" -Details "$freePercent% free on $($_.DeviceID).")
                 }
 
                 [PSCustomObject]@{
@@ -846,7 +836,9 @@ function Get-SystemScannerReport {
             $dns = @($_.DNSServer | Where-Object { $_ } | ForEach-Object { $_.ServerAddresses }) -join ", "
 
             if (@($addresses | Where-Object { $_ -like "169.254.*" }).Count -gt 0) {
-                Add-Check $checks (New-Check -Category "Network" -Name "DHCP address $($_.InterfaceAlias)" -Status "WARNING" -Details "$($_.InterfaceAlias) gave itself a 169.254 address, which means that no DHCP server answered." -Recommendation "Check the cable or Wi-Fi, the DHCP server and VLAN, then renew the lease.")
+                # An unused or directly connected port is normal as long as another adapter has a gateway.
+                $status = if ($withGateway.Count -gt 0) { "INFO" } else { "WARNING" }
+                Add-Check $checks (New-Check -Category "Network" -Name "DHCP address $($_.InterfaceAlias)" -Status $status -Details "$($_.InterfaceAlias) gave itself a 169.254 address, which means that no DHCP server answered." -Recommendation $(if ($status -eq "WARNING") { "Check the cable or Wi-Fi, the DHCP server and VLAN, then renew the lease." } else { "Ignore this if the port is unused. Another adapter has a working gateway." }))
             }
 
             if ($gateway -and -not $dns) {
@@ -1123,12 +1115,17 @@ function Get-SystemScannerReport {
 
     $sections["Recent System Events"] = Invoke-SafeSection -Name "Recent System Events" -Checks $checks -Script {
         $events = @(Get-EventErrors -LogName "System")
-        $significant = @($events | Where-Object { Test-SignificantEvent $_ })
+        $significant = @($events | Where-Object { Get-SignificantEventLabel $_ })
         $days = $Script:ScannerConfig.EventLookbackDays
 
         if ($significant.Count -gt 0) {
-            $sources = @($significant | Group-Object ProviderName, Id | ForEach-Object { "$($_.Name) ($($_.Count)x)" }) -join "; "
-            Add-Check $checks (New-Check -Category "Events" -Name "System event errors" -Status "WARNING" -Details "Events that point to a crash, disk or hardware fault in the last $days day(s): $sources." -Recommendation "Look up these events first. Take a backup if they concern the disk.")
+            # Windows logs one unexpected shutdown under two sources, so count the source with the most events.
+            $faults = @($significant | Group-Object { Get-SignificantEventLabel $_ } | ForEach-Object {
+                $most = ($_.Group | Group-Object ProviderName | Measure-Object -Property Count -Maximum).Maximum
+                $ids = @($_.Group | ForEach-Object { $_.Id } | Sort-Object -Unique) -join ", "
+                "$most x $($_.Name) (event $ids)"
+            }) -join "; "
+            Add-Check $checks (New-Check -Category "Events" -Name "System event errors" -Status "WARNING" -Details "In the last $days day(s): $faults." -Recommendation "Take a backup first. Then compare the times under Recent System Events with what the user was doing.")
         }
         elseif ($events.Count -gt 0) {
             Add-Check $checks (New-Check -Category "Events" -Name "System event errors" -Status "INFO" -Details "$($events.Count) error(s) in the System log in the last $days day(s), none of them known signs of a crash, disk or hardware fault." -Recommendation "Compare the times with when the problem occurred.")
@@ -1137,7 +1134,7 @@ function Get-SystemScannerReport {
             Add-Check $checks (New-Check -Category "Events" -Name "System event errors" -Status "OK" -Details "No critical/error system events found in lookback window.")
         }
 
-        $ordinary = @($events | Where-Object { -not (Test-SignificantEvent $_) })
+        $ordinary = @($events | Where-Object { -not (Get-SignificantEventLabel $_) })
         @($significant) + @($ordinary) |
             Select-Object -First $Script:ScannerConfig.MaxEvents |
             Select-Object TimeCreated, ProviderName, Id, LevelDisplayName, Message
@@ -1196,6 +1193,80 @@ function New-BackgroundScan {
     $shell.Runspace = $runspace
     [void]$shell.AddScript('Set-StrictMode -Version Latest; $ErrorActionPreference = "Stop"; Get-SystemScannerReport')
     return $shell
+}
+
+# ============================================================
+# TEXTS SHARED BY THE WINDOW, THE CLIPBOARD AND THE HTML REPORT
+# ============================================================
+
+function Get-VerdictText {
+    param([Parameter(Mandatory)][object]$Report)
+
+    $critical = $Report.Counts.CRITICAL
+    $warnings = $Report.Counts.WARNING
+    $parts = @()
+    if ($critical -gt 0) { $parts += "$critical critical $(if ($critical -eq 1) { 'problem' } else { 'problems' })" }
+    if ($warnings -gt 0) { $parts += "$warnings $(if ($warnings -eq 1) { 'warning' } else { 'warnings' })" }
+
+    if ($parts.Count -gt 0) { return $parts -join " and " }
+    if ($null -eq $Report.HealthScore) { return "Too few checks returned data" }
+    return "No problems found"
+}
+
+function Get-FactsText {
+    param([Parameter(Mandatory)][object]$Report)
+
+    $facts = @($Report.Meta.ComputerName)
+    $system = @(Get-ReportSection -Report $Report -Name "System")[0]
+    if ($null -ne $system -and $system.PSObject.Properties.Name -contains "OS") { $facts += $system.OS }
+    $facts += "Health score $(Format-HealthScore $Report.HealthScore)"
+    $facts += "$($Report.Counts.TOTAL - $Report.Counts.UNKNOWN) of $($Report.Counts.TOTAL) checks returned data"
+    $facts += "Scanned $($Report.Meta.GeneratedAt)"
+    return $facts -join "  $([char]0x00B7)  "
+}
+
+function Get-FindingViews {
+    param([Parameter(Mandatory)][object]$Report)
+
+    $levels = @{ CRITICAL = "Critical"; WARNING = "Warning"; UNKNOWN = "No data"; INFO = "Note"; OK = "Passed" }
+    foreach ($check in $Report.Checks) {
+        [PSCustomObject]@{
+            Level   = $levels[$check.Status]
+            Title   = $check.Name
+            Details = $check.Details
+            Action  = [string]$check.Recommendation
+        }
+    }
+}
+
+# One group of name/value rows for each item in a section.
+function Get-SectionView {
+    param(
+        [Parameter(Mandatory)][object]$Report,
+        [Parameter(Mandatory)][string]$Name
+    )
+
+    foreach ($item in @(Get-ReportSection -Report $Report -Name $Name)) {
+        $rows = if ($null -eq $item) { [PSCustomObject]@{ Name = "No data"; Value = "" } }
+                elseif ($item -is [string]) { [PSCustomObject]@{ Name = "Result"; Value = $item } }
+                else { $item.PSObject.Properties | ForEach-Object { [PSCustomObject]@{ Name = $_.Name; Value = (ConvertTo-SafeText -Value $_.Value) } } }
+        [PSCustomObject]@{ Rows = @($rows) }
+    }
+}
+
+function Get-SummaryText {
+    param(
+        [Parameter(Mandatory)][object]$Report,
+        [switch]$Anonymized
+    )
+
+    if ($Anonymized) { $Report = Get-PrivacySafeReport -Report $Report }
+
+    $lines = @("IT Support System Scanner", (Get-VerdictText -Report $Report), (Get-FactsText -Report $Report), "")
+    foreach ($check in @($Report.Checks | Where-Object { $_.Status -in @("CRITICAL", "WARNING", "UNKNOWN") })) {
+        $lines += "$(Get-StatusPrefix $check.Status) $($check.Name): $($check.Details)"
+    }
+    return $lines -join "`r`n"
 }
 
 # ============================================================
@@ -1314,20 +1385,12 @@ function Convert-ReportToHtml {
         $Report = Get-PrivacySafeReport -Report $Report
     }
 
-    $statusClass = switch ($Report.Overall) {
-        "OK"       { "ok" }
-        "WARNING"  { "warning" }
-        "CRITICAL" { "critical" }
-        default    { "unknown" }
-    }
-
+    $levels = @{ CRITICAL = "Critical"; WARNING = "Warning"; UNKNOWN = "No data"; INFO = "Note"; OK = "Passed" }
     $findingsRows = foreach ($check in $Report.Checks) {
-        $status = [System.Net.WebUtility]::HtmlEncode($check.Status)
-        $category = [System.Net.WebUtility]::HtmlEncode($check.Category)
         $name = [System.Net.WebUtility]::HtmlEncode($check.Name)
         $details = [System.Net.WebUtility]::HtmlEncode($check.Details)
-        $action = [System.Net.WebUtility]::HtmlEncode($check.Recommendation)
-        "<tr><td class='s-$($check.Status.ToLower())'>$status</td><td>$category</td><td>$name</td><td>$details</td><td>$action</td></tr>"
+        $action = if ($check.Recommendation) { "<div class='action'>$([System.Net.WebUtility]::HtmlEncode($check.Recommendation))</div>" } else { "" }
+        "<tr><td class='s-$($check.Status.ToLowerInvariant())'>$($levels[$check.Status])</td><td><strong>$name</strong>$details$action</td></tr>"
     }
 
     $sectionBlocks = foreach ($sectionName in (Get-ReportSectionNames -Report $Report)) {
@@ -1364,146 +1427,58 @@ function Convert-ReportToHtml {
         "<section><h2>$safeName</h2><table class='kv'>$($rows -join "`n")</table></section>"
     }
 
-    $computer = [System.Net.WebUtility]::HtmlEncode($Report.Meta.ComputerName)
-    $user = [System.Net.WebUtility]::HtmlEncode($Report.Meta.UserName)
-    $domain = [System.Net.WebUtility]::HtmlEncode($Report.Meta.Domain)
-
-    if ($Anonymized) {
-        $computer = "[REDACTED]"
-        $user = "[REDACTED]"
-        $domain = "[REDACTED]"
-    }
+    $verdict = [System.Net.WebUtility]::HtmlEncode((Get-VerdictText -Report $Report))
+    $facts = [System.Net.WebUtility]::HtmlEncode((Get-FactsText -Report $Report))
+    $privacy = if ($Anonymized) { "Safe-share report: names and addresses are hidden. Read it before you share it." } else { "Full report: may contain names, addresses and serial numbers." }
 
     $html = @"
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>IT Support System Scanner Report</title>
 <style>
-:root {
-    --bg: #070707;
-    --panel: #111111;
-    --panel2: #171717;
-    --text: #eeeeee;
-    --muted: #a6a6a6;
-    --line: #2c2c2c;
-    --cyan: #00d9ff;
-    --ok: #39d353;
-    --info: #58a6ff;
-    --warning: #f7b731;
-    --critical: #ff4d4d;
-    --unknown: #b0b0b0;
-}
+:root { --bg: #f6f7f8; --panel: #ffffff; --ink: #18222c; --muted: #55616d; --line: #dce1e6; --critical: #b3261e; --warning: #8a5000; --ok: #1d6b3e; }
 * { box-sizing: border-box; }
-body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: "Segoe UI", Arial, sans-serif;
-}
-.header {
-    padding: 28px 34px;
-    background: linear-gradient(90deg, #101010, #181818);
-    border-bottom: 1px solid var(--line);
-}
-.brand {
-    font-size: 26px;
-    font-weight: 800;
-    letter-spacing: .12em;
-}
-.sub {
-    margin-top: 6px;
-    color: var(--muted);
-}
-.status {
-    display: inline-block;
-    margin-top: 16px;
-    padding: 9px 13px;
-    border-radius: 10px;
-    font-weight: 800;
-}
-.status.ok { background: rgba(57, 211, 83, .14); color: var(--ok); }
-.status.warning { background: rgba(247, 183, 49, .14); color: var(--warning); }
-.status.critical { background: rgba(255, 77, 77, .14); color: var(--critical); }
-.status.unknown { background: rgba(176, 176, 176, .14); color: var(--unknown); }
-main { padding: 28px 34px; }
-.cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: 14px;
-    margin-bottom: 24px;
-}
-.card {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    padding: 16px;
-}
-.card .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
-.card .value { margin-top: 8px; font-size: 24px; font-weight: 800; }
-section {
-    margin-top: 22px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    overflow: hidden;
-}
-h2 {
-    margin: 0;
-    padding: 14px 16px;
-    background: var(--panel2);
-    border-bottom: 1px solid var(--line);
-    font-size: 15px;
-    letter-spacing: .08em;
-    text-transform: uppercase;
-}
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+header, main { max-width: 1040px; margin: 0 auto; padding: 0 28px; }
+.top { background: var(--panel); border-bottom: 1px solid var(--line); }
+header { padding-block: 32px 28px; }
+h1 { margin: 0; font-size: 28px; line-height: 1.2; font-weight: 600; }
+header p { margin: 8px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+header p.privacy { color: var(--ink); }
+h2 { margin: 36px 0 8px; font-size: 18px; font-weight: 600; }
 table { width: 100%; border-collapse: collapse; }
-th, td {
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--line);
-    vertical-align: top;
-    font-size: 13px;
-}
-th { width: 240px; color: var(--muted); text-align: left; font-weight: 600; }
-.findings th { width: auto; }
-.spacer td { padding: 5px; background: #0b0b0b; }
-.s-ok { color: var(--ok); font-weight: 800; }
-.s-info { color: var(--info); font-weight: 800; }
-.s-warning { color: var(--warning); font-weight: 800; }
-.s-critical { color: var(--critical); font-weight: 800; }
-.s-unknown { color: var(--unknown); font-weight: 800; }
-pre { white-space: pre-wrap; padding: 14px 16px; margin: 0; color: var(--text); }
+td, th { padding: 10px 16px 10px 0; border-top: 1px solid var(--line); vertical-align: top; text-align: left; overflow-wrap: anywhere; }
+.findings td:first-child { width: 104px; font-weight: 600; color: var(--muted); }
+.findings strong { display: block; font-weight: 600; }
+.findings .action { color: var(--muted); }
+.s-ok { color: var(--ok) !important; }
+.s-warning { color: var(--warning) !important; }
+.s-critical { color: var(--critical) !important; }
+.kv th { width: 230px; font-weight: 400; color: var(--muted); }
+.kv td, .kv th { border-top: 0; padding-block: 3px; }
+.kv .spacer td { height: 13px; padding: 0; border-bottom: 1px solid var(--line); }
+.kv .spacer + tr > * { padding-top: 13px; }
+.kv .spacer:last-child { display: none; }
+pre { white-space: pre-wrap; margin: 0; font: inherit; }
+footer { max-width: 1040px; margin: 40px auto 0; padding: 20px 28px 40px; color: var(--muted); }
+@media (max-width: 600px) { .kv th { width: 42%; } .findings td:first-child { width: 82px; } }
+@media print { body { background: #fff; } section, tr { break-inside: avoid; } }
 </style>
 </head>
 <body>
-<div class="header">
-    <div class="brand">HAMMAD MIR</div>
-    <div class="sub">IT Support System Scanner - $(if ($Anonymized) { 'SAFE-SHARE REPORT - review before sharing' } else { 'RAW LOCAL REPORT - may contain identifying data' })</div>
-    <div class="status $statusClass">STATUS: $($Report.Overall) | SCORE: $(Format-HealthScore $Report.HealthScore) | COVERAGE: $($Report.CoveragePercent)%</div>
-    <div class="sub">Health score uses known checks; coverage reflects how many checks returned usable data.</div>
-</div>
+<div class="top"><header>
+<h1>$verdict</h1>
+<p>$facts</p>
+<p class="privacy">$privacy</p>
+</header></div>
 <main>
-    <div class="cards">
-        <div class="card"><div class="label">Computer</div><div class="value">$computer</div></div>
-        <div class="card"><div class="label">User</div><div class="value">$user</div></div>
-        <div class="card"><div class="label">Domain</div><div class="value">$domain</div></div>
-        <div class="card"><div class="label">Critical</div><div class="value">$($Report.Counts.CRITICAL)</div></div>
-        <div class="card"><div class="label">Warnings</div><div class="value">$($Report.Counts.WARNING)</div></div>
-        <div class="card"><div class="label">Coverage</div><div class="value">$($Report.CoveragePercent)%</div></div>
-        <div class="card"><div class="label">Unknown</div><div class="value">$($Report.Counts.UNKNOWN)</div></div>
-    </div>
-
-    <section>
-        <h2>Actionable Findings</h2>
-        <table class="findings">
-            <tr><th>Status</th><th>Category</th><th>Name</th><th>Details</th><th>Action</th></tr>
-            $($findingsRows -join "`n")
-        </table>
-    </section>
-
-    $($sectionBlocks -join "`n")
+<section><h2>Findings</h2><table class="findings">$($findingsRows -join "`n")</table></section>
+$($sectionBlocks -join "`n")
 </main>
+<footer>IT Support System Scanner $($Report.Meta.Version) by Hammad Mir</footer>
 </body>
 </html>
 "@
@@ -1568,366 +1543,300 @@ function Export-SystemScannerReport {
 }
 
 # ============================================================
-# GUI
+# WINDOW
 # ============================================================
 
-if ($Script:UseGui) {
-    function Get-StatusColor {
-        param([string]$Status)
+function Get-WindowXaml {
+@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="IT Support System Scanner - Hammad Mir" Width="1040" Height="760" MinWidth="780" MinHeight="480"
+        WindowStartupLocation="CenterScreen" Background="#F6F7F8" UseLayoutRounding="True"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14" Foreground="#18222C">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Ink" Color="#18222C"/>
+    <SolidColorBrush x:Key="Muted" Color="#55616D"/>
+    <SolidColorBrush x:Key="Line" Color="#DCE1E6"/>
+    <SolidColorBrush x:Key="Accent" Color="#1F4E79"/>
 
-        switch ($Status) {
-            "OK"       { [System.Drawing.Color]::FromArgb(57, 211, 83) }
-            "INFO"     { [System.Drawing.Color]::FromArgb(88, 166, 255) }
-            "WARNING"  { [System.Drawing.Color]::FromArgb(247, 183, 49) }
-            "CRITICAL" { [System.Drawing.Color]::FromArgb(255, 77, 77) }
-            "UNKNOWN"  { [System.Drawing.Color]::FromArgb(176, 176, 176) }
-            default    { [System.Drawing.Color]::Gainsboro }
-        }
+    <Style x:Key="PlainButton" TargetType="Button">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="BorderBrush" Value="#B9C2CB"/>
+      <Setter Property="Padding" Value="14,7"/>
+      <Setter Property="Margin" Value="8,0,0,0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Face" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="#EDF1F5"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Background" Value="#E0E6EC"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="#1F4E79"/><Setter TargetName="Face" Property="BorderThickness" Value="2"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="MainButton" TargetType="Button">
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Padding" Value="16,7"/>
+      <Setter Property="Margin" Value="8,0,0,0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Face" Background="{StaticResource Accent}" BorderBrush="#1F4E79" BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="#2A6296"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Background" Value="#173B5C"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="#18222C"/><Setter TargetName="Face" Property="BorderThickness" Value="2"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="TabItem">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TabItem">
+            <Border x:Name="Tab" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,2" Padding="2,10" Margin="0,0,24,0">
+              <ContentPresenter x:Name="Label" ContentSource="Header" TextElement.Foreground="{StaticResource Muted}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Label" Property="TextElement.Foreground" Value="{StaticResource Ink}"/></Trigger>
+              <Trigger Property="IsSelected" Value="True"><Setter TargetName="Tab" Property="BorderBrush" Value="{StaticResource Accent}"/><Setter TargetName="Label" Property="TextElement.Foreground" Value="{StaticResource Ink}"/><Setter TargetName="Label" Property="TextElement.FontWeight" Value="SemiBold"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tab" Property="Background" Value="#E4EBF2"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <DataTemplate x:Key="FindingRow">
+      <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="0,14">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="104"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <TextBlock x:Name="Level" Text="{Binding Level}" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+          <StackPanel Grid.Column="1" MaxWidth="760" HorizontalAlignment="Left">
+            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Details}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+            <TextBlock x:Name="Action" Text="{Binding Action}" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding Level}" Value="Critical"><Setter TargetName="Level" Property="Foreground" Value="#B3261E"/></DataTrigger>
+        <DataTrigger Binding="{Binding Level}" Value="Warning"><Setter TargetName="Level" Property="Foreground" Value="#8A5000"/></DataTrigger>
+        <DataTrigger Binding="{Binding Level}" Value="Passed"><Setter TargetName="Level" Property="Foreground" Value="#1D6B3E"/></DataTrigger>
+        <DataTrigger Binding="{Binding Action}" Value=""><Setter TargetName="Action" Property="Visibility" Value="Collapsed"/></DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <DataTemplate x:Key="DetailRow">
+      <Grid Margin="0,0,0,7">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <TextBlock Text="{Binding Name}" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,12,0"/>
+        <TextBox Grid.Column="1" Text="{Binding Value, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Background="Transparent" Foreground="{StaticResource Ink}" Padding="0" Margin="-2,0,0,0"/>
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:Key="DetailGroup">
+      <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="0,14,0,7">
+        <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource DetailRow}" Focusable="False"/>
+      </Border>
+    </DataTemplate>
+  </Window.Resources>
+
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Background="White" Padding="28,22,28,20">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Margin="24,0,0,0" VerticalAlignment="Top">
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="ScanButton" Content="Scan again" Style="{StaticResource PlainButton}"/>
+            <Button x:Name="CopyButton" Content="Copy summary" Style="{StaticResource PlainButton}"/>
+            <Button x:Name="SaveButton" Content="Save report..." Style="{StaticResource MainButton}"/>
+          </StackPanel>
+          <CheckBox x:Name="SafeCheck" Content="Hide names and addresses when saving or copying" IsChecked="True" Foreground="{StaticResource Muted}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
+        </StackPanel>
+        <StackPanel>
+          <TextBlock x:Name="Verdict" Text="Scanning this PC" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock x:Name="Facts" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <ProgressBar x:Name="Progress" DockPanel.Dock="Top" Height="3" BorderThickness="0" Background="#DCE1E6" Foreground="#1F4E79"/>
+    <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="28,9">
+      <TextBlock x:Name="Notice" Text="Reads system information. Changes nothing on this PC." Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+    </Border>
+
+    <TabControl x:Name="Tabs" Background="Transparent" BorderThickness="0" Padding="0" Margin="28,6,0,0">
+      <TabItem Header="Findings">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+          <StackPanel Margin="0,4,28,28">
+            <ItemsControl x:Name="Findings" ItemTemplate="{StaticResource FindingRow}" Focusable="False"/>
+            <Button x:Name="PassedButton" Style="{StaticResource PlainButton}" Margin="0,18,0,4" HorizontalAlignment="Left" Visibility="Collapsed"/>
+            <ItemsControl x:Name="Passed" ItemTemplate="{StaticResource FindingRow}" Focusable="False" Visibility="Collapsed"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="System details">
+        <DockPanel Margin="0,14,0,0">
+          <ListBox x:Name="SectionList" DockPanel.Dock="Left" Width="216" Background="Transparent" BorderThickness="0" Margin="-8,0,20,16">
+            <ListBox.ItemContainerStyle>
+              <Style TargetType="ListBoxItem"><Setter Property="Padding" Value="8,6"/></Style>
+            </ListBox.ItemContainerStyle>
+          </ListBox>
+          <ScrollViewer x:Name="DetailScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
+            <ItemsControl x:Name="Details" ItemTemplate="{StaticResource DetailGroup}" Focusable="False" Margin="0,0,28,28"/>
+          </ScrollViewer>
+        </DockPanel>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>
+'@
+}
+
+function Show-SystemScannerGui {
+    $window = [System.Windows.Markup.XamlReader]::Parse((Get-WindowXaml))
+    $ui = @{}
+    foreach ($name in "ScanButton", "CopyButton", "SaveButton", "SafeCheck", "Verdict", "Facts", "Progress", "Notice", "Findings", "PassedButton", "Passed", "SectionList", "DetailScroll", "Details") {
+        $ui[$name] = $window.FindName($name)
     }
 
-    function Append-RichText {
-        param(
-            [Parameter(Mandatory)]
-            [System.Windows.Forms.RichTextBox]$Box,
+    $state = @{ Report = $null; Shell = $null; Handle = $null; PassedCount = 0 }
 
-            [AllowEmptyString()]
-            [AllowNull()]
-            [string]$Text = "",
+    # The scan runs in the background so that the window stays responsive. A timer on the window's own
+    # thread shows the current step and picks up the report when it is ready.
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(100)
 
-            [Parameter(Mandatory)]
-            [System.Drawing.Color]$Color,
-
-            [bool]$NewLine = $true,
-
-            [System.Drawing.FontStyle]$Style = [System.Drawing.FontStyle]::Regular
-        )
-
-        if ($null -eq $Text) {
-            $Text = ""
-        }
-
-        $start = $Box.TextLength
-        $textToAdd = $Text + $(if ($NewLine) { "`r`n" } else { "" })
-
-        $Box.AppendText($textToAdd)
-
-        if ($Text.Length -gt 0) {
-            $Box.Select($start, $Text.Length)
-            $Box.SelectionColor = $Color
-            $Box.SelectionFont = New-Object System.Drawing.Font($Box.Font, $Style)
-        }
-
-        $Box.SelectionStart = $Box.TextLength
-        $Box.SelectionLength = 0
-        $Box.SelectionColor = $Box.ForeColor
-        $Box.SelectionFont = $Box.Font
+    $setBusy = {
+        param([bool]$Busy)
+        $ui.ScanButton.IsEnabled = -not $Busy
+        $ui.CopyButton.IsEnabled = -not $Busy -and $null -ne $state.Report
+        $ui.SaveButton.IsEnabled = -not $Busy -and $null -ne $state.Report
+        $ui.Progress.IsIndeterminate = $Busy
     }
 
-    function Render-ReportInBox {
-        param(
-            [Parameter(Mandatory)]
-            [System.Windows.Forms.RichTextBox]$Box,
-
-            [Parameter(Mandatory)]
-            [object]$Report
-        )
-
-        $Box.Clear()
-        $text = Convert-ReportToText -Report $Report
-        $lines = $text -split "`r?`n"
-        $inLogo = $true
-
-        foreach ($line in $lines) {
-            if ([string]::IsNullOrEmpty($line)) {
-                $Box.AppendText("`r`n")
-                continue
-            }
-
-            if ($line -match "^=+$" -or $line.Trim() -eq "REPORT") {
-                $inLogo = $false
-            }
-
-            if ($inLogo) {
-                Append-RichText -Box $Box -Text $line -Color ([System.Drawing.Color]::FromArgb(0, 255, 65)) -Style ([System.Drawing.FontStyle]::Bold)
-            }
-            elseif ($line -match "^=+$") {
-                Append-RichText -Box $Box -Text $line -Color ([System.Drawing.Color]::FromArgb(70, 70, 70))
-            }
-            elseif ($line -match "^\s[A-Z][A-Z ]+$") {
-                Append-RichText -Box $Box -Text $line -Color ([System.Drawing.Color]::FromArgb(0, 255, 65)) -Style ([System.Drawing.FontStyle]::Bold)
-            }
-            elseif ($line -match "^\[OK\]") {
-                Append-RichText -Box $Box -Text $line -Color (Get-StatusColor "OK")
-            }
-            elseif ($line -match "^\[INFO\]") {
-                Append-RichText -Box $Box -Text $line -Color (Get-StatusColor "INFO")
-            }
-            elseif ($line -match "^\[WARN\]") {
-                Append-RichText -Box $Box -Text $line -Color (Get-StatusColor "WARNING")
-            }
-            elseif ($line -match "^\[CRIT\]") {
-                Append-RichText -Box $Box -Text $line -Color (Get-StatusColor "CRITICAL") -Style ([System.Drawing.FontStyle]::Bold)
-            }
-            elseif ($line -match "^\[UNKNOWN\]") {
-                Append-RichText -Box $Box -Text $line -Color (Get-StatusColor "UNKNOWN")
-            }
-            elseif ($line -match "^\s+Action:") {
-                Append-RichText -Box $Box -Text $line -Color ([System.Drawing.Color]::Khaki)
-            }
-            else {
-                Append-RichText -Box $Box -Text $line -Color ([System.Drawing.Color]::FromArgb(220, 255, 235))
-            }
-        }
-
-        $Box.SelectionStart = 0
-        $Box.ScrollToCaret()
-        [NativeMethods]::HideCaret($Box.Handle) | Out-Null
-    }
-
-    function Save-ReportFileDialog {
-        param(
-            [Parameter(Mandatory)]
-            [object]$Report,
-
-            [Parameter(Mandatory)]
-            [ValidateSet("TXT", "HTML", "JSON")]
-            [string]$Format,
-
-            [switch]$Anonymized
-        )
-
-        $dialog = New-Object System.Windows.Forms.SaveFileDialog
-        $dialog.InitialDirectory = [Environment]::GetFolderPath("Desktop")
-        $dialog.FileName = Split-Path -Leaf (Get-OutputPath -Directory $dialog.InitialDirectory -Format $Format -Anonymized:$Anonymized)
-
-        switch ($Format) {
-            "TXT"  { $dialog.Filter = "Text file (*.txt)|*.txt" }
-            "HTML" { $dialog.Filter = "HTML file (*.html)|*.html" }
-            "JSON" { $dialog.Filter = "JSON file (*.json)|*.json" }
-        }
-
-        if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    $startScan = {
+        $state.Report = $null
+        & $setBusy $true
+        $ui.Verdict.Text = "Scanning this PC"
+        $ui.Facts.Text = "Starting"
+        $ui.Findings.ItemsSource = $null
+        $ui.Passed.ItemsSource = $null
+        $ui.PassedButton.Visibility = "Collapsed"
+        $ui.SectionList.ItemsSource = $null
+        $ui.Details.ItemsSource = $null
+        $Script:ScannerConfig.CurrentSection = ""
+        $Script:ScannerConfig.RunStamp = Get-Date -Format "yyyyMMdd-HHmmss"
 
         try {
-            Write-ReportFile -Report $Report -Format $Format -Path $dialog.FileName -Anonymized:$Anonymized
+            $state.Shell = New-BackgroundScan
+            $state.Handle = $state.Shell.BeginInvoke()
+            $timer.Start()
         }
         catch {
-            [System.Windows.Forms.MessageBox]::Show("The report was not saved:`n$($_.Exception.Message)", "IT Support System Scanner") | Out-Null
+            $ui.Verdict.Text = "The scan could not start"
+            $ui.Facts.Text = $_.Exception.Message
+            & $setBusy $false
+        }
+    }
+
+    $showReport = {
+        $views = @(Get-FindingViews -Report $state.Report)
+        $passed = @($views | Where-Object { $_.Level -eq "Passed" })
+        $state.PassedCount = $passed.Count
+        $ui.Verdict.Text = Get-VerdictText -Report $state.Report
+        $ui.Facts.Text = Get-FactsText -Report $state.Report
+        $ui.Findings.ItemsSource = @($views | Where-Object { $_.Level -ne "Passed" })
+        $ui.Passed.ItemsSource = $passed
+        $ui.Passed.Visibility = "Collapsed"
+        $ui.PassedButton.Content = "Show $($passed.Count) passed checks"
+        $ui.PassedButton.Visibility = "Visible"
+        $ui.SectionList.ItemsSource = @(Get-ReportSectionNames -Report $state.Report)
+        $ui.SectionList.SelectedIndex = 0
+    }
+
+    $timer.Add_Tick({
+        if (-not $state.Handle.IsCompleted) {
+            if ($Script:ScannerConfig.CurrentSection) { $ui.Facts.Text = "Checking: $($Script:ScannerConfig.CurrentSection)" }
             return
         }
 
-        [System.Windows.Forms.MessageBox]::Show("Report saved:`n$($dialog.FileName)", "IT Support System Scanner") | Out-Null
-    }
-
-    function Show-SystemScannerGui {
-        $form = New-Object System.Windows.Forms.Form
-        $form.Text = "IT Support System Scanner - Hammad Mir"
-        $form.Size = New-Object System.Drawing.Size(1240, 860)
-        $form.MinimumSize = New-Object System.Drawing.Size(1040, 700)
-        $form.StartPosition = "CenterScreen"
-        $form.BackColor = [System.Drawing.Color]::FromArgb(4, 6, 8)
-
-        $monoFontName = "Consolas"
-        foreach ($candidate in @("Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas")) {
-            try {
-                $testFont = New-Object System.Drawing.Font($candidate, 10)
-                if ($testFont.Name -eq $candidate) {
-                    $monoFontName = $candidate
-                    break
-                }
-            }
-            catch { }
+        $timer.Stop()
+        try {
+            $state.Report = @($state.Shell.EndInvoke($state.Handle))[0]
+            & $showReport
         }
-
-        $root = New-Object System.Windows.Forms.TableLayoutPanel
-        $root.Dock = "Fill"
-        $root.RowCount = 3
-        $root.ColumnCount = 1
-        $root.BackColor = [System.Drawing.Color]::FromArgb(4, 6, 8)
-        [void]$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 96)))
-        [void]$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-        [void]$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 64)))
-        $form.Controls.Add($root)
-
-        $header = New-Object System.Windows.Forms.Panel
-        $header.Dock = "Fill"
-        $header.Padding = New-Object System.Windows.Forms.Padding(22, 14, 22, 10)
-        $header.BackColor = [System.Drawing.Color]::FromArgb(8, 10, 14)
-        $root.Controls.Add($header, 0, 0)
-
-        $title = New-Object System.Windows.Forms.Label
-        $title.Text = "HAMMAD MIR"
-        $title.ForeColor = [System.Drawing.Color]::FromArgb(235, 245, 255)
-        $title.Font = New-Object System.Drawing.Font($monoFontName, 20, [System.Drawing.FontStyle]::Bold)
-        $title.AutoSize = $true
-        $title.Location = New-Object System.Drawing.Point(22, 14)
-        $header.Controls.Add($title)
-
-        $subtitle = New-Object System.Windows.Forms.Label
-        $subtitle.Text = "SYSTEM DIAGNOSTICS // RAW LOCAL VIEW // SAFE-SHARE EXPORTS"
-        $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(0, 255, 65)
-        $subtitle.Font = New-Object System.Drawing.Font($monoFontName, 9, [System.Drawing.FontStyle]::Regular)
-        $subtitle.AutoSize = $true
-        $subtitle.Location = New-Object System.Drawing.Point(25, 54)
-        $header.Controls.Add($subtitle)
-
-        $statusLabel = New-Object System.Windows.Forms.Label
-        $statusLabel.Text = "STATUS: SCANNING"
-        $statusLabel.ForeColor = [System.Drawing.Color]::Khaki
-        $statusLabel.Font = New-Object System.Drawing.Font($monoFontName, 12, [System.Drawing.FontStyle]::Bold)
-        $statusLabel.AutoSize = $true
-        $statusLabel.Anchor = "Top,Right"
-        $statusLabel.Location = New-Object System.Drawing.Point(650, 32)
-        $header.Controls.Add($statusLabel)
-
-        $bodyPanel = New-Object System.Windows.Forms.Panel
-        $bodyPanel.Dock = "Fill"
-        $bodyPanel.Padding = New-Object System.Windows.Forms.Padding(0, 10, 0, 10)
-        $bodyPanel.BackColor = [System.Drawing.Color]::FromArgb(4, 6, 8)
-        $root.Controls.Add($bodyPanel, 0, 1)
-
-        $rich = New-Object System.Windows.Forms.RichTextBox
-        $rich.Dock = "Fill"
-        $rich.ReadOnly = $true
-        $rich.BorderStyle = "None"
-        $rich.BackColor = [System.Drawing.Color]::FromArgb(0, 0, 0)
-        $rich.ForeColor = [System.Drawing.Color]::FromArgb(0, 255, 65)
-        $rich.Font = New-Object System.Drawing.Font($monoFontName, 10)
-        $rich.WordWrap = $false
-        $rich.DetectUrls = $false
-        $bodyPanel.Controls.Add($rich)
-
-        $buttonPanel = New-Object System.Windows.Forms.Panel
-        $buttonPanel.Dock = "Fill"
-        $buttonPanel.Padding = New-Object System.Windows.Forms.Padding(12, 10, 12, 10)
-        $buttonPanel.BackColor = [System.Drawing.Color]::FromArgb(8, 10, 14)
-        $root.Controls.Add($buttonPanel, 0, 2)
-
-        $script:CurrentReport = $null
-
-        function New-ScannerButton {
-            param(
-                [string]$Text,
-                [int]$X,
-                [scriptblock]$OnClick,
-                [int]$Width = 120
-            )
-
-            $button = New-Object System.Windows.Forms.Button
-            $button.Text = $Text
-            $button.Width = $Width
-            $button.Height = 36
-            $button.Location = New-Object System.Drawing.Point($X, 13)
-            $button.BackColor = [System.Drawing.Color]::FromArgb(13, 18, 24)
-            $button.ForeColor = [System.Drawing.Color]::FromArgb(220, 255, 235)
-            $button.FlatStyle = "Flat"
-            $button.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(0, 255, 65)
-            $button.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(18, 35, 42)
-            $button.Font = New-Object System.Drawing.Font($monoFontName, 9, [System.Drawing.FontStyle]::Bold)
-            $button.Add_Click($OnClick)
-            $buttonPanel.Controls.Add($button)
-            return $button
+        catch {
+            $ui.Verdict.Text = "The scan failed"
+            $ui.Facts.Text = $_.Exception.Message
         }
-
-        # The scan runs in the background so that the window stays responsive. A timer on the window's own
-        # thread shows the current step and picks up the report when it is ready.
-        $scan = @{ Shell = $null; Handle = $null }
-        $timer = New-Object System.Windows.Forms.Timer
-        $timer.Interval = 100
-
-        $startScan = {
-            $buttonPanel.Enabled = $false
-            $statusLabel.ForeColor = [System.Drawing.Color]::Khaki
-            $rich.Clear()
-            Append-RichText -Box $rich -Text "Scanning system diagnostics..." -Color ([System.Drawing.Color]::Khaki)
-            $Script:ScannerConfig.CurrentSection = "Starting"
-            $scan.Shell = New-BackgroundScan
-            $scan.Handle = $scan.Shell.BeginInvoke()
-            $timer.Start()
+        finally {
+            $state.Shell.Runspace.Dispose()
+            $state.Shell.Dispose()
+            $state.Shell = $null
+            & $setBusy $false
         }
+    })
 
-        $timer.Add_Tick({
-            if (-not $scan.Handle.IsCompleted) {
-                $statusLabel.Text = "SCANNING: $($Script:ScannerConfig.CurrentSection.ToUpper())"
-                return
-            }
+    $ui.ScanButton.Add_Click({ & $startScan })
 
-            $timer.Stop()
-            try {
-                $script:CurrentReport = @($scan.Shell.EndInvoke($scan.Handle))[0]
-                $statusLabel.Text = "STATUS: $($script:CurrentReport.Overall) | SCORE: $(Format-HealthScore $script:CurrentReport.HealthScore) | COVERAGE: $($script:CurrentReport.CoveragePercent)%"
-                $statusLabel.ForeColor = Get-StatusColor $script:CurrentReport.Overall
-                Render-ReportInBox -Box $rich -Report $script:CurrentReport
-            }
-            catch {
-                $statusLabel.Text = "STATUS: SCAN FAILED"
-                [System.Windows.Forms.MessageBox]::Show("The scan failed:`n$($_.Exception.Message)", "IT Support System Scanner") | Out-Null
-            }
-            finally {
-                $scan.Shell.Runspace.Dispose()
-                $scan.Shell.Dispose()
-                $scan.Shell = $null
-                $buttonPanel.Enabled = $true
-            }
-        })
+    $ui.PassedButton.Add_Click({
+        $show = $ui.Passed.Visibility -ne "Visible"
+        $ui.Passed.Visibility = if ($show) { "Visible" } else { "Collapsed" }
+        $ui.PassedButton.Content = if ($show) { "Hide passed checks" } else { "Show $($state.PassedCount) passed checks" }
+    })
 
-        New-ScannerButton -Text "RESCAN" -X 12 -OnClick { & $startScan } | Out-Null
+    $ui.SectionList.Add_SelectionChanged({
+        if ($null -eq $ui.SectionList.SelectedItem -or $null -eq $state.Report) { return }
+        $ui.Details.ItemsSource = @(Get-SectionView -Report $state.Report -Name $ui.SectionList.SelectedItem)
+        $ui.DetailScroll.ScrollToTop()
+    })
 
-        New-ScannerButton -Text "RAW TXT" -X 142 -Width 86 -OnClick {
-            if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "TXT" }
-        } | Out-Null
+    $ui.CopyButton.Add_Click({
+        try {
+            $safe = [bool]$ui.SafeCheck.IsChecked
+            [System.Windows.Clipboard]::SetText((Get-SummaryText -Report $state.Report -Anonymized:$safe))
+            $ui.Notice.Text = if ($safe) { "Summary copied. Names and addresses are hidden, but read it before you share it." } else { "Summary copied. It may contain names and addresses." }
+        }
+        catch { $ui.Notice.Text = "The summary was not copied: $($_.Exception.Message)" }
+    })
 
-        New-ScannerButton -Text "RAW HTML" -X 238 -Width 94 -OnClick {
-            if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "HTML" }
-        } | Out-Null
+    $ui.SaveButton.Add_Click({
+        try {
+            $safe = [bool]$ui.SafeCheck.IsChecked
+            $dialog = New-Object Microsoft.Win32.SaveFileDialog
+            $dialog.InitialDirectory = [Environment]::GetFolderPath("Desktop")
+            $dialog.FileName = [System.IO.Path]::GetFileNameWithoutExtension((Get-OutputPath -Directory "." -Format "HTML" -Anonymized:$safe))
+            $dialog.Filter = "Web page (*.html)|*.html|Text file (*.txt)|*.txt|JSON file (*.json)|*.json"
+            if (-not $dialog.ShowDialog($window)) { return }
 
-        New-ScannerButton -Text "RAW JSON" -X 342 -Width 94 -OnClick {
-            if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "JSON" }
-        } | Out-Null
+            $format = [System.IO.Path]::GetExtension($dialog.FileName).TrimStart(".").ToUpperInvariant()
+            if (@("HTML", "TXT", "JSON") -notcontains $format) { $format = @("HTML", "TXT", "JSON")[$dialog.FilterIndex - 1] }
+            Write-ReportFile -Report $state.Report -Format $format -Path $dialog.FileName -Anonymized:$safe
+            $ui.Notice.Text = "Saved to $($dialog.FileName)"
+        }
+        catch { $ui.Notice.Text = "The report was not saved: $($_.Exception.Message)" }
+    })
 
-        New-ScannerButton -Text "SAFE TXT" -X 446 -Width 96 -OnClick {
-            if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "TXT" -Anonymized }
-        } | Out-Null
+    $window.Add_ContentRendered({ & $startScan })
+    $window.Add_Closed({
+        $timer.Stop()
+        # Closing the window during a scan: ask it to stop, without waiting for Windows to answer.
+        if ($null -ne $state.Shell) { [void]$state.Shell.BeginStop($null, $null) }
+    })
 
-        New-ScannerButton -Text "SAFE HTML" -X 552 -Width 106 -OnClick {
-            if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "HTML" -Anonymized }
-        } | Out-Null
-
-        New-ScannerButton -Text "SAFE JSON" -X 668 -Width 106 -OnClick {
-            if ($script:CurrentReport) { Save-ReportFileDialog -Report $script:CurrentReport -Format "JSON" -Anonymized }
-        } | Out-Null
-
-        New-ScannerButton -Text "COPY SAFE" -X 784 -Width 120 -OnClick {
-            if ($script:CurrentReport) {
-                $safe = Get-PrivacySafeReport -Report $script:CurrentReport
-                $summary = @()
-                $summary += "IT Support System Scanner - Hammad Mir"
-                $summary += "Status: $($safe.Overall)"
-                $summary += "Health score: $(Format-HealthScore $safe.HealthScore)"
-                $summary += "Check coverage: $($safe.CoveragePercent)%"
-                $summary += "Critical: $($safe.Counts.CRITICAL)"
-                $summary += "Warnings: $($safe.Counts.WARNING)"
-                $summary += "Unknown: $($safe.Counts.UNKNOWN)"
-                $summary += ""
-                $summary += "Findings:"
-                $summary += $safe.Checks |
-                    Where-Object { $_.Status -in @("CRITICAL", "WARNING", "UNKNOWN") } |
-                    ForEach-Object { "$(Get-StatusPrefix $_.Status) $($_.Name): $($_.Details)" }
-
-                [System.Windows.Forms.Clipboard]::SetText($summary -join "`r`n")
-                [System.Windows.Forms.MessageBox]::Show("Privacy-safe summary copied to clipboard.", "IT Support System Scanner") | Out-Null
-            }
-        } | Out-Null
-
-        $form.Add_Shown({ & $startScan })
-        $form.Add_FormClosed({
-            $timer.Stop()
-            # Closing the window during a scan: ask it to stop, without waiting for Windows to answer.
-            if ($null -ne $scan.Shell) { [void]$scan.Shell.BeginStop($null, $null) }
-        })
-
-        [void]$form.ShowDialog()
-    }
+    [void]$window.ShowDialog()
 }
 
 # ============================================================
