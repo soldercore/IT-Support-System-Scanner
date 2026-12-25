@@ -36,16 +36,19 @@ enum FakeServiceState { Stopped = 1; Running = 4 }
 enum FakeStartType { Automatic = 2; Manual = 3 }
 enum FakeToggle { False = 0; True = 1 }
 
+function New-FakeAdapter {
+    param([int]$Index, [string]$Name, [string]$Address, [string]$Gateway)
+    [pscustomobject]@{
+        InterfaceIndex = $Index; NetConnectionID = $Name; Description = "Network card"
+        IPAddress = @($Address, "fe80::1"); IPSubnet = @("255.255.255.0", "64")
+        DefaultIPGateway = $(if ($Gateway) { @($Gateway, "fe80::ff") }); DNSServerSearchOrder = $(if ($Gateway) { @($Gateway) })
+    }
+}
 function New-Machine {
     @{
         PendingPaths = @()
         PendingRename = $null
-        IPConfig = @([pscustomobject]@{
-            InterfaceAlias = "Ethernet"
-            IPv4Address = @([pscustomobject]@{ IPAddress = "192.168.1.20"; PrefixLength = 24 })
-            IPv4DefaultGateway = @([pscustomobject]@{ NextHop = "192.168.1.1" })
-            DNSServer = @([pscustomobject]@{ ServerAddresses = @("192.168.1.1") })
-        })
+        Adapters = @(New-FakeAdapter 1 "Ethernet" "192.168.1.20" "192.168.1.1")
         RealTime = $true
         DefenderError = $null
         Antivirus = @([pscustomobject]@{ displayName = "Windows Defender"; pathToSignedProductExe = "windowsdefender://"; productState = 397568 })
@@ -86,12 +89,12 @@ function Get-CimInstance {
         "Win32_LogicalDisk" { [pscustomobject]@{ DeviceID = "C:"; FreeSpace = 300GB; Size = 500GB; VolumeName = "System"; FileSystem = "NTFS" } }
         "Win32_PnPEntity" { $script:Machine.Devices }
         "Win32_Battery" { }
+        { $_ -like "Win32_NetworkAdapter*" } { $script:Machine.Adapters }
         "AntiVirusProduct" { $script:Machine.Antivirus }
         default { throw "Unexpected class $ClassName" }
     }
 }
 function Get-PhysicalDisk { if ($script:Machine.AllFail) { throw "Access denied" }; [pscustomobject]@{ FriendlyName = "SSD"; MediaType = "SSD"; HealthStatus = "Healthy"; OperationalStatus = @("OK"); Size = 512GB } }
-function Get-NetIPConfiguration { if ($script:Machine.AllFail) { throw "Access denied" }; $script:Machine.IPConfig }
 function Get-NetAdapter { [pscustomobject]@{ Name = "Ethernet"; Status = "Up"; LinkSpeed = "1 Gbps"; MacAddress = "AA-BB-CC-DD-EE-FF"; DriverInformation = "Driver" } }
 function Get-MpComputerStatus {
     if ($script:Machine.AllFail) { throw "Access denied" }
@@ -165,15 +168,17 @@ try {
     $rename = Get-Scan @{ PendingRename = @("\??\C:\temp\a", "") }
     Test-That "pending file renames alone give INFO" { (Get-CheckStatus $rename "Pending reboot") -eq "INFO" }
 
-    $hostOnly = [pscustomobject]@{ InterfaceAlias = "vEthernet (Default Switch)"; IPv4Address = @([pscustomobject]@{ IPAddress = "172.20.0.1"; PrefixLength = 20 }); IPv4DefaultGateway = $null; DNSServer = @() }
-    $virtual = Get-Scan @{ IPConfig = @((New-Machine).IPConfig[0], $hostOnly) }
+    $hostOnly = New-FakeAdapter 2 "vEthernet (Default Switch)" "172.20.0.1"
+    $virtual = Get-Scan @{ Adapters = @((New-Machine).Adapters[0], $hostOnly) }
     Test-That "a virtual adapter without gateway does not break the network section" { @($virtual.Sections["Network"]).Count -eq 2 -and (Get-CheckStatus $virtual "Default gateway") -eq "OK" -and $virtual.HealthScore -eq 100 }
-    $noGateway = Get-Scan @{ IPConfig = @($hostOnly) }
+    Test-That "an adapter that Windows lists twice does not break the network section" { (Get-CheckStatus (Get-Scan @{ Adapters = @((New-Machine).Adapters[0], (New-Machine).Adapters[0]) }) "Default gateway") -eq "OK" }
+    Test-That "the network section shows IPv4 only, under the adapter's name" { $net = @($healthy.Sections["Network"])[0]; $net.Interface -eq "Ethernet" -and $net.IPv4 -eq "192.168.1.20" -and $net.Subnet -eq "255.255.255.0" -and $net.Gateway -eq "192.168.1.1" }
+    $noGateway = Get-Scan @{ Adapters = @($hostOnly) }
     Test-That "no gateway on any adapter gives WARNING" { (Get-CheckStatus $noGateway "Default gateway") -eq "WARNING" }
-    $unusedPort = [pscustomobject]@{ InterfaceAlias = "Ethernet 2"; IPv4Address = @([pscustomobject]@{ IPAddress = "169.254.10.4"; PrefixLength = 16 }); IPv4DefaultGateway = $null; DNSServer = @() }
-    Test-That "a 169.254 address gives WARNING" { (Get-CheckStatus (Get-Scan @{ IPConfig = @($unusedPort) }) "DHCP address*") -eq "WARNING" }
+    $unusedPort = New-FakeAdapter 3 "Ethernet 2" "169.254.10.4"
+    Test-That "a 169.254 address gives WARNING" { (Get-CheckStatus (Get-Scan @{ Adapters = @($unusedPort) }) "DHCP address*") -eq "WARNING" }
 
-    Test-That "a 169.254 address on an unused port gives INFO" { (Get-CheckStatus (Get-Scan @{ IPConfig = @((New-Machine).IPConfig[0], $unusedPort) }) "DHCP address*") -eq "INFO" }
+    Test-That "a 169.254 address on an unused port gives INFO" { (Get-CheckStatus (Get-Scan @{ Adapters = @((New-Machine).Adapters[0], $unusedPort) }) "DHCP address*") -eq "INFO" }
 
     $otherAv = [pscustomobject]@{ displayName = "Other AV"; pathToSignedProductExe = "C:\ProgramData\Other\av.exe"; productState = 266240 }
     Test-That "Defender off with another active antivirus is not CRITICAL" { (Get-CheckStatus (Get-Scan @{ RealTime = $false; Antivirus = @($otherAv) }) "Defender realtime protection") -eq "INFO" }

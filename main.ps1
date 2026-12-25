@@ -569,6 +569,30 @@ function Get-SignificantEventLabel {
     }
 }
 
+# IPv4 settings for each active adapter. Read from CIM, because Get-NetIPConfiguration fails for the whole
+# machine when Windows lists the same adapter twice.
+function Get-IPv4Configuration {
+    $names = @{}
+    foreach ($adapter in @(Get-CimInstance Win32_NetworkAdapter)) {
+        if ($adapter.NetConnectionID) { $names[[int]$adapter.InterfaceIndex] = $adapter.NetConnectionID }
+    }
+
+    foreach ($config in @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=TRUE")) {
+        $isIPv4 = { $_ -match "^\d+\.\d+\.\d+\.\d+$" }
+        $addresses = @($config.IPAddress | Where-Object $isIPv4)
+        if ($addresses.Count -eq 0) { continue }
+
+        $index = [int]$config.InterfaceIndex
+        [PSCustomObject]@{
+            Interface = if ($names.ContainsKey($index)) { $names[$index] } else { $config.Description }
+            IPv4      = $addresses -join ", "
+            Subnet    = @($config.IPSubnet | Where-Object $isIPv4) -join ", "
+            Gateway   = @($config.DefaultIPGateway | Where-Object $isIPv4) -join ", "
+            DNS       = @($config.DNSServerSearchOrder | Where-Object { $_ }) -join ", "
+        }
+    }
+}
+
 # Names of active antivirus products other than Defender. Empty where Security Center does not exist (Windows Server).
 function Get-ActiveThirdPartyAntivirus {
     try { $products = @(Get-CimInstance -Namespace "root/SecurityCenter2" -ClassName AntiVirusProduct -ErrorAction Stop) }
@@ -804,12 +828,7 @@ function Get-SystemScannerReport {
     }
 
     $sections["Network"] = Invoke-SafeSection -Name "Network" -Checks $checks -Script {
-        if (-not (Get-Command Get-NetIPConfiguration -ErrorAction SilentlyContinue)) {
-            Add-Check $checks (New-Check -Category "Network" -Name "Network configuration" -Status "UNKNOWN" -Details "Get-NetIPConfiguration is not available.")
-            return "Get-NetIPConfiguration is not available."
-        }
-
-        $configs = @(Get-NetIPConfiguration | Where-Object { $_.IPv4Address })
+        $configs = @(Get-IPv4Configuration)
 
         if ($configs.Count -eq 0) {
             Add-Check $checks (New-Check -Category "Network" -Name "IPv4 configuration" -Status "WARNING" -Details "No active IPv4 configuration found." -Recommendation "Check adapter, DHCP and network connection.")
@@ -819,7 +838,7 @@ function Get-SystemScannerReport {
         }
 
         # Virtual and host-only adapters normally have no gateway, so one working gateway is enough.
-        $withGateway = @($configs | Where-Object { $_.IPv4DefaultGateway })
+        $withGateway = @($configs | Where-Object { $_.Gateway })
         if ($configs.Count -gt 0) {
             if ($withGateway.Count -gt 0) {
                 Add-Check $checks (New-Check -Category "Network" -Name "Default gateway" -Status "OK" -Details "Default gateway found on $($withGateway.Count) adapter(s).")
@@ -830,28 +849,17 @@ function Get-SystemScannerReport {
         }
 
         $configs | ForEach-Object {
-            $addresses = @($_.IPv4Address | ForEach-Object { $_.IPAddress })
-            $prefixes = @($_.IPv4Address | ForEach-Object { $_.PrefixLength })
-            $gateway = @($_.IPv4DefaultGateway | Where-Object { $_ } | ForEach-Object { $_.NextHop }) -join ", "
-            $dns = @($_.DNSServer | Where-Object { $_ } | ForEach-Object { $_.ServerAddresses }) -join ", "
-
-            if (@($addresses | Where-Object { $_ -like "169.254.*" }).Count -gt 0) {
+            if ($_.IPv4 -match "(^|, )169\.254\.") {
                 # An unused or directly connected port is normal as long as another adapter has a gateway.
                 $status = if ($withGateway.Count -gt 0) { "INFO" } else { "WARNING" }
-                Add-Check $checks (New-Check -Category "Network" -Name "DHCP address $($_.InterfaceAlias)" -Status $status -Details "$($_.InterfaceAlias) gave itself a 169.254 address, which means that no DHCP server answered." -Recommendation $(if ($status -eq "WARNING") { "Check the cable or Wi-Fi, the DHCP server and VLAN, then renew the lease." } else { "Ignore this if the port is unused. Another adapter has a working gateway." }))
+                Add-Check $checks (New-Check -Category "Network" -Name "DHCP address $($_.Interface)" -Status $status -Details "$($_.Interface) gave itself a 169.254 address, which means that no DHCP server answered." -Recommendation $(if ($status -eq "WARNING") { "Check the cable or Wi-Fi, the DHCP server and VLAN, then renew the lease." } else { "Ignore this if the port is unused. Another adapter has a working gateway." }))
             }
 
-            if ($gateway -and -not $dns) {
-                Add-Check $checks (New-Check -Category "Network" -Name "DNS $($_.InterfaceAlias)" -Status "WARNING" -Details "No DNS server found on $($_.InterfaceAlias)." -Recommendation "Verify DNS configuration.")
+            if ($_.Gateway -and -not $_.DNS) {
+                Add-Check $checks (New-Check -Category "Network" -Name "DNS $($_.Interface)" -Status "WARNING" -Details "No DNS server found on $($_.Interface)." -Recommendation "Verify DNS configuration.")
             }
 
-            [PSCustomObject]@{
-                Interface = $_.InterfaceAlias
-                IPv4      = ($addresses -join ", ")
-                Prefix    = ($prefixes -join ", ")
-                Gateway   = $gateway
-                DNS       = $dns
-            }
+            $_
         }
     }
 
