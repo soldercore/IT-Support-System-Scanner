@@ -244,6 +244,7 @@ try {
     Test-That "every check is shown once in the window" { @(Get-FindingViews -Report $shared).Count -eq $shared.Counts.TOTAL }
     Test-That "every section can be shown in the window" { @(Get-ReportSectionNames -Report $shared | Where-Object { @(Get-SectionView -Report $shared -Name $_).Count -eq 0 }).Count -eq 0 }
     Test-That "the copied summary hides names" { (Get-SummaryText -Report $shared -Anonymized) -notmatch "PC-OLA" -and (Get-SummaryText -Report $shared) -match "PC-OLA" }
+    Test-That "the window knows every scan step, in order" { (@(Get-ScanStepNames) -join "|") -eq (@(Get-ReportSectionNames -Report $healthy) -join "|") }
     Test-That "the window layout is valid XML" { $null -ne ([xml](Get-WindowXaml)).Window }
 
     # ---- Background scan, used by the window ----

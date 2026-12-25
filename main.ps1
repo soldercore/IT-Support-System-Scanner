@@ -1222,12 +1222,15 @@ function Get-VerdictText {
 }
 
 function Get-FactsText {
-    param([Parameter(Mandatory)][object]$Report)
+    param(
+        [Parameter(Mandatory)][object]$Report,
+        [switch]$WithoutScore
+    )
 
     $facts = @($Report.Meta.ComputerName)
     $system = @(Get-ReportSection -Report $Report -Name "System")[0]
     if ($null -ne $system -and $system.PSObject.Properties.Name -contains "OS") { $facts += $system.OS }
-    $facts += "Health score $(Format-HealthScore $Report.HealthScore)"
+    if (-not $WithoutScore) { $facts += "Health score $(Format-HealthScore $Report.HealthScore)" }
     $facts += "$($Report.Counts.TOTAL - $Report.Counts.UNKNOWN) of $($Report.Counts.TOTAL) checks returned data"
     $facts += "Scanned $($Report.Meta.GeneratedAt)"
     return $facts -join "  $([char]0x00B7)  "
@@ -1567,19 +1570,41 @@ function Get-WindowXaml {
     <SolidColorBrush x:Key="Line" Color="#DCE1E6"/>
     <SolidColorBrush x:Key="Accent" Color="#1F4E79"/>
 
+    <!-- 16 x 16 icons with the symbol cut out of the shape -->
+    <Geometry x:Key="IconCritical">M8,1 A7,7 0 1 1 7.99,1 Z M7.1,4 H8.9 V9 H7.1 Z M7.1,10.4 H8.9 V12.1 H7.1 Z</Geometry>
+    <Geometry x:Key="IconWarning">M8,1.2 L15.4,14.6 L0.6,14.6 Z M7.1,6 H8.9 V10.4 H7.1 Z M7.1,11.5 H8.9 V13.1 H7.1 Z</Geometry>
+    <Geometry x:Key="IconNoData">M8,1 A7,7 0 1 1 7.99,1 Z M4.5,7.1 H11.5 V8.9 H4.5 Z</Geometry>
+    <Geometry x:Key="IconNote">M8,1 A7,7 0 1 1 7.99,1 Z M7.1,3.9 H8.9 V5.6 H7.1 Z M7.1,7 H8.9 V12 H7.1 Z</Geometry>
+    <Geometry x:Key="IconPassed">M8,1 A7,7 0 1 1 7.99,1 Z M3.9,8.2 L5.1,7 L7,8.9 L11,4.9 L12.2,6.1 L7,11.3 Z</Geometry>
+
     <Style x:Key="PlainButton" TargetType="Button">
       <Setter Property="Background" Value="White"/>
       <Setter Property="Foreground" Value="{StaticResource Ink}"/>
       <Setter Property="BorderBrush" Value="#B9C2CB"/>
       <Setter Property="Padding" Value="14,7"/>
       <Setter Property="Margin" Value="8,0,0,0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Face" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
+            <Border x:Name="Face" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
+              <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
+              <EventTrigger RoutedEvent="PreviewMouseLeftButtonDown"><BeginStoryboard><Storyboard>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleX" To="0.97" Duration="0:0:0.08"/>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleY" To="0.97" Duration="0:0:0.08"/>
+              </Storyboard></BeginStoryboard></EventTrigger>
+              <EventTrigger RoutedEvent="PreviewMouseLeftButtonUp"><BeginStoryboard><Storyboard>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.14"/>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.14"/>
+              </Storyboard></BeginStoryboard></EventTrigger>
+              <EventTrigger RoutedEvent="MouseLeave"><BeginStoryboard><Storyboard>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.14"/>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.14"/>
+              </Storyboard></BeginStoryboard></EventTrigger>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="#EDF1F5"/></Trigger>
               <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Background" Value="#E0E6EC"/></Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="#1F4E79"/><Setter TargetName="Face" Property="BorderThickness" Value="2"/></Trigger>
@@ -1594,13 +1619,28 @@ function Get-WindowXaml {
       <Setter Property="Foreground" Value="White"/>
       <Setter Property="Padding" Value="16,7"/>
       <Setter Property="Margin" Value="8,0,0,0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Face" Background="{StaticResource Accent}" BorderBrush="#1F4E79" BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
+            <Border x:Name="Face" Background="{StaticResource Accent}" BorderBrush="#1F4E79" BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
+              <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
+              <EventTrigger RoutedEvent="PreviewMouseLeftButtonDown"><BeginStoryboard><Storyboard>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleX" To="0.97" Duration="0:0:0.08"/>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleY" To="0.97" Duration="0:0:0.08"/>
+              </Storyboard></BeginStoryboard></EventTrigger>
+              <EventTrigger RoutedEvent="PreviewMouseLeftButtonUp"><BeginStoryboard><Storyboard>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.14"/>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.14"/>
+              </Storyboard></BeginStoryboard></EventTrigger>
+              <EventTrigger RoutedEvent="MouseLeave"><BeginStoryboard><Storyboard>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.14"/>
+                <DoubleAnimation Storyboard.TargetName="Face" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.14"/>
+              </Storyboard></BeginStoryboard></EventTrigger>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="#2A6296"/></Trigger>
               <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Background" Value="#173B5C"/></Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="#18222C"/><Setter TargetName="Face" Property="BorderThickness" Value="2"/></Trigger>
@@ -1629,11 +1669,86 @@ function Get-WindowXaml {
       </Setter>
     </Style>
 
+    <Style TargetType="ListBoxItem">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="Row" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,2">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#EAEEF2"/></Trigger>
+              <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="#DDE8F2"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="#1F4E79"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ScrollBar">
+      <Style.Triggers>
+        <Trigger Property="Orientation" Value="Vertical">
+          <Setter Property="Width" Value="12"/>
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="ScrollBar">
+                <Track x:Name="PART_Track" IsDirectionReversed="True">
+                  <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
+                  <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/></Track.IncreaseRepeatButton>
+                  <Track.Thumb>
+                    <Thumb>
+                      <Thumb.Template>
+                        <ControlTemplate TargetType="Thumb">
+                          <Border Background="Transparent"><Border x:Name="Bar" Background="#B4BEC8" CornerRadius="3" Margin="3,2"/></Border>
+                          <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bar" Property="Background" Value="#8593A1"/></Trigger></ControlTemplate.Triggers>
+                        </ControlTemplate>
+                      </Thumb.Template>
+                    </Thumb>
+                  </Track.Thumb>
+                </Track>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <StackPanel Orientation="Horizontal" Background="Transparent">
+              <Border x:Name="Box" Width="18" Height="18" CornerRadius="4" BorderThickness="1" BorderBrush="#7C8A97" Background="White" Margin="0,1,8,0" VerticalAlignment="Center">
+                <Path x:Name="Tick" Data="M3.5,8.2 L6.8,11.4 L12.6,4.8" Stroke="White" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Opacity="0"/>
+              </Border>
+              <ContentPresenter VerticalAlignment="Center"/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{StaticResource Accent}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Tick" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+                <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Tick" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.08"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#18222C"/><Setter TargetName="Box" Property="BorderThickness" Value="2"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <DataTemplate x:Key="FindingRow">
-      <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="0,14">
+      <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="20,14">
         <Grid>
-          <Grid.ColumnDefinitions><ColumnDefinition Width="104"/><ColumnDefinition/></Grid.ColumnDefinitions>
-          <TextBlock x:Name="Level" Text="{Binding Level}" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="116"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Top">
+            <Path x:Name="Icon" Data="{StaticResource IconNote}" Fill="{Binding Foreground, ElementName=Level}" Width="16" Height="16" Margin="0,2,8,0" VerticalAlignment="Top"/>
+            <TextBlock x:Name="Level" Text="{Binding Level}" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+          </StackPanel>
           <StackPanel Grid.Column="1" MaxWidth="760" HorizontalAlignment="Left">
             <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
             <TextBlock Text="{Binding Details}" TextWrapping="Wrap" Margin="0,3,0,0"/>
@@ -1642,9 +1757,10 @@ function Get-WindowXaml {
         </Grid>
       </Border>
       <DataTemplate.Triggers>
-        <DataTrigger Binding="{Binding Level}" Value="Critical"><Setter TargetName="Level" Property="Foreground" Value="#B3261E"/></DataTrigger>
-        <DataTrigger Binding="{Binding Level}" Value="Warning"><Setter TargetName="Level" Property="Foreground" Value="#8A5000"/></DataTrigger>
-        <DataTrigger Binding="{Binding Level}" Value="Passed"><Setter TargetName="Level" Property="Foreground" Value="#1D6B3E"/></DataTrigger>
+        <DataTrigger Binding="{Binding Level}" Value="Critical"><Setter TargetName="Level" Property="Foreground" Value="#B3261E"/><Setter TargetName="Icon" Property="Data" Value="{StaticResource IconCritical}"/></DataTrigger>
+        <DataTrigger Binding="{Binding Level}" Value="Warning"><Setter TargetName="Level" Property="Foreground" Value="#8A5000"/><Setter TargetName="Icon" Property="Data" Value="{StaticResource IconWarning}"/></DataTrigger>
+        <DataTrigger Binding="{Binding Level}" Value="Passed"><Setter TargetName="Level" Property="Foreground" Value="#1D6B3E"/><Setter TargetName="Icon" Property="Data" Value="{StaticResource IconPassed}"/></DataTrigger>
+        <DataTrigger Binding="{Binding Level}" Value="No data"><Setter TargetName="Icon" Property="Data" Value="{StaticResource IconNoData}"/></DataTrigger>
         <DataTrigger Binding="{Binding Action}" Value=""><Setter TargetName="Action" Property="Visibility" Value="Collapsed"/></DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
@@ -1663,8 +1779,8 @@ function Get-WindowXaml {
     </DataTemplate>
   </Window.Resources>
 
-  <DockPanel>
-    <Border DockPanel.Dock="Top" Background="White" Padding="28,22,28,20">
+  <DockPanel x:Name="Root" Background="#F6F7F8">
+    <Border DockPanel.Dock="Top" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="28,22,28,22">
       <DockPanel>
         <StackPanel DockPanel.Dock="Right" Margin="24,0,0,0" VerticalAlignment="Top">
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
@@ -1674,13 +1790,22 @@ function Get-WindowXaml {
           </StackPanel>
           <CheckBox x:Name="SafeCheck" Content="Hide names and addresses when saving or copying" IsChecked="True" Foreground="{StaticResource Muted}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
         </StackPanel>
-        <StackPanel>
+        <Grid x:Name="Ring" DockPanel.Dock="Left" Width="84" Height="84" Margin="0,0,22,0" VerticalAlignment="Top">
+          <Ellipse Stroke="#E3E8ED" StrokeThickness="7"/>
+          <Ellipse x:Name="RingValue" Stroke="{StaticResource Accent}" StrokeThickness="7" StrokeDashArray="34.56 34.56" StrokeDashOffset="34.56" RenderTransformOrigin="0.5,0.5">
+            <Ellipse.RenderTransform><RotateTransform Angle="-90"/></Ellipse.RenderTransform>
+          </Ellipse>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="RingNumber" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="24" FontWeight="SemiBold" HorizontalAlignment="Center" LineHeight="26" LineStackingStrategy="BlockLineHeight"/>
+            <TextBlock x:Name="RingLabel" FontSize="11" Foreground="{StaticResource Muted}" HorizontalAlignment="Center"/>
+          </StackPanel>
+        </Grid>
+        <StackPanel VerticalAlignment="Center">
           <TextBlock x:Name="Verdict" Text="Scanning this PC" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"/>
           <TextBlock x:Name="Facts" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
         </StackPanel>
       </DockPanel>
     </Border>
-    <ProgressBar x:Name="Progress" DockPanel.Dock="Top" Height="3" BorderThickness="0" Background="#DCE1E6" Foreground="#1F4E79"/>
     <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="28,9">
       <TextBlock x:Name="Notice" Text="Reads system information. Changes nothing on this PC." Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
     </Border>
@@ -1689,19 +1814,20 @@ function Get-WindowXaml {
       <TabItem Header="Findings">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
           <StackPanel Margin="0,4,28,28">
-            <ItemsControl x:Name="Findings" ItemTemplate="{StaticResource FindingRow}" Focusable="False"/>
+            <WrapPanel x:Name="Steps" Margin="0,14,0,0"/>
+            <Border x:Name="FindingsPanel" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" ClipToBounds="True" Margin="0,12,0,0" Visibility="Collapsed">
+              <ItemsControl x:Name="Findings" ItemTemplate="{StaticResource FindingRow}" Focusable="False" Margin="0,-1,0,0"/>
+            </Border>
             <Button x:Name="PassedButton" Style="{StaticResource PlainButton}" Margin="0,18,0,4" HorizontalAlignment="Left" Visibility="Collapsed"/>
-            <ItemsControl x:Name="Passed" ItemTemplate="{StaticResource FindingRow}" Focusable="False" Visibility="Collapsed"/>
+            <Border x:Name="PassedPanel" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" ClipToBounds="True" Margin="0,10,0,0" Visibility="Collapsed">
+              <ItemsControl x:Name="Passed" ItemTemplate="{StaticResource FindingRow}" Focusable="False" Margin="0,-1,0,0"/>
+            </Border>
           </StackPanel>
         </ScrollViewer>
       </TabItem>
       <TabItem Header="System details">
         <DockPanel Margin="0,14,0,0">
-          <ListBox x:Name="SectionList" DockPanel.Dock="Left" Width="216" Background="Transparent" BorderThickness="0" Margin="-8,0,20,16">
-            <ListBox.ItemContainerStyle>
-              <Style TargetType="ListBoxItem"><Setter Property="Padding" Value="8,6"/></Style>
-            </ListBox.ItemContainerStyle>
-          </ListBox>
+          <ListBox x:Name="SectionList" DockPanel.Dock="Left" Width="216" Background="Transparent" BorderThickness="0" Margin="-10,0,20,16" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
           <ScrollViewer x:Name="DetailScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
             <ItemsControl x:Name="Details" ItemTemplate="{StaticResource DetailGroup}" Focusable="False" Margin="0,0,28,28"/>
           </ScrollViewer>
@@ -1713,6 +1839,100 @@ function Get-WindowXaml {
 '@
 }
 
+# ---- Motion. Every movement explains something: progress, the result, or what a click did. ----
+
+# Follows "Animation effects" in the Windows settings.
+function Test-MotionAllowed { [System.Windows.SystemParameters]::ClientAreaAnimation }
+
+function Start-Animation {
+    param($Target, $Property, [double]$To, [int]$Milliseconds = 220, [int]$Delay = 0)
+
+    $duration = if (Test-MotionAllowed) { $Milliseconds } else { 0 }
+    $animation = New-Object System.Windows.Media.Animation.DoubleAnimation($To, [System.Windows.Duration][TimeSpan]::FromMilliseconds($duration))
+    if ($duration -gt 0) { $animation.BeginTime = [TimeSpan]::FromMilliseconds($Delay) }
+    $ease = New-Object System.Windows.Media.Animation.QuinticEase
+    $ease.EasingMode = "EaseOut"
+    $animation.EasingFunction = $ease
+    $Target.BeginAnimation($Property, $animation)
+}
+
+# Rows rise into place one after the other. Only the first rows wait, so a long list is not slow.
+function Show-RowsInTurn {
+    param($List)
+
+    if (-not (Test-MotionAllowed)) { return }
+    $List.UpdateLayout()
+    for ($i = 0; $i -lt $List.Items.Count; $i++) {
+        $row = $List.ItemContainerGenerator.ContainerFromIndex($i)
+        if ($null -eq $row) { continue }
+        $move = New-Object System.Windows.Media.TranslateTransform(0, 10)
+        $row.RenderTransform = $move
+        $row.Opacity = 0
+        $delay = [math]::Min($i, 8) * 45
+        Start-Animation $row ([System.Windows.UIElement]::OpacityProperty) 1 -Milliseconds 260 -Delay $delay
+        Start-Animation $move ([System.Windows.Media.TranslateTransform]::YProperty) 0 -Milliseconds 320 -Delay $delay
+    }
+}
+
+# Fills the ring to a share between 0 and 1.
+function Set-Ring {
+    param($Ui, [double]$Share, [string]$Color, [int]$Milliseconds = 300)
+
+    $length = 34.56
+    $Ui.RingValue.Stroke = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($Color)
+    Start-Animation $Ui.RingValue ([System.Windows.Shapes.Shape]::StrokeDashOffsetProperty) ($length * (1 - $Share)) -Milliseconds $Milliseconds
+}
+
+# Counts up to the score with the same speed curve as the ring.
+function Start-ScoreCount {
+    param($TextBlock, [int]$Score, [int]$Milliseconds)
+
+    $property = [System.Windows.Controls.TextBlock]::TextProperty
+    $TextBlock.BeginAnimation($property, $null)
+    $TextBlock.Text = "$Score"
+    if (-not (Test-MotionAllowed)) { return }
+
+    $count = New-Object System.Windows.Media.Animation.StringAnimationUsingKeyFrames
+    $steps = 30
+    for ($i = 0; $i -le $steps; $i++) {
+        $eased = 1 - [math]::Pow(1 - $i / $steps, 5)
+        $time = [System.Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromMilliseconds($Milliseconds * $i / $steps))
+        [void]$count.KeyFrames.Add((New-Object System.Windows.Media.Animation.DiscreteStringKeyFrame("$([math]::Round($Score * $eased))", $time)))
+    }
+    $count.FillBehavior = "Stop"
+    $TextBlock.BeginAnimation($property, $count)
+}
+
+# The names of the scan's sections, in the order they run.
+function Get-ScanStepNames {
+    $pattern = 'Invoke-SafeSection -Name "([^"]+)"'
+    [regex]::Matches((Get-Command Get-SystemScannerReport).Definition, $pattern) | ForEach-Object { $_.Groups[1].Value }
+}
+
+function New-StepView {
+    param([string]$Name)
+
+    $text = New-Object System.Windows.Controls.TextBlock
+    $text.Text = $Name
+    $tick = New-Object System.Windows.Shapes.Path
+    $tick.Data = [System.Windows.Media.Geometry]::Parse("M1,6.5 L4.5,10 L11,2.5")
+    $tick.Stroke = (New-Object System.Windows.Media.BrushConverter).ConvertFromString("#1D6B3E")
+    $tick.StrokeThickness = 2
+    $tick.Width = 13
+    $tick.Height = 13
+    $tick.Margin = "0,4,8,0"
+    $tick.VerticalAlignment = "Top"
+    $tick.Opacity = 0
+    $row = New-Object System.Windows.Controls.StackPanel
+    $row.Orientation = "Horizontal"
+    $row.Width = 236
+    $row.Margin = "0,0,0,14"
+    $row.Opacity = 0.45
+    [void]$row.Children.Add($tick)
+    [void]$row.Children.Add($text)
+    return $row
+}
+
 function Show-SystemScannerGui {
     $window = [System.Windows.Markup.XamlReader]::Parse((Get-WindowXaml))
     # Fit on small screens, where the default size would end up behind the taskbar.
@@ -1720,11 +1940,11 @@ function Show-SystemScannerGui {
     $window.Width = [math]::Min($window.Width, [System.Windows.SystemParameters]::WorkArea.Width)
 
     $ui = @{}
-    foreach ($name in "ScanButton", "CopyButton", "SaveButton", "SafeCheck", "Verdict", "Facts", "Progress", "Notice", "Findings", "PassedButton", "Passed", "SectionList", "DetailScroll", "Details") {
+    foreach ($name in "ScanButton", "CopyButton", "SaveButton", "SafeCheck", "Verdict", "Facts", "Ring", "RingValue", "RingNumber", "RingLabel", "Notice", "Steps", "FindingsPanel", "Findings", "PassedButton", "PassedPanel", "Passed", "SectionList", "DetailScroll", "Details") {
         $ui[$name] = $window.FindName($name)
     }
 
-    $state = @{ Report = $null; Shell = $null; Handle = $null; PassedCount = 0 }
+    $state = @{ Report = $null; Shell = $null; Handle = $null; PassedCount = 0; StepNames = @(Get-ScanStepNames); StepsDone = 0 }
 
     # The scan runs in the background so that the window stays responsive. A timer on the window's own
     # thread shows the current step and picks up the report when it is ready.
@@ -1736,11 +1956,55 @@ function Show-SystemScannerGui {
         $ui.ScanButton.IsEnabled = -not $Busy
         $ui.CopyButton.IsEnabled = -not $Busy -and $null -ne $state.Report
         $ui.SaveButton.IsEnabled = -not $Busy -and $null -ne $state.Report
-        $ui.Progress.IsIndeterminate = $Busy
+    }
+
+    # Ticks off the sections before the given number, and moves the ring along.
+    $showSteps = {
+        param([int]$Done)
+        $opacity = [System.Windows.UIElement]::OpacityProperty
+        for ($i = $state.StepsDone; $i -lt $Done; $i++) {
+            $row = $ui.Steps.Children[$i]
+            Start-Animation $row $opacity 1 -Milliseconds 160
+            Start-Animation $row.Children[0] $opacity 1 -Milliseconds 160
+        }
+        if ($Done -gt $state.StepsDone) {
+            $state.StepsDone = $Done
+            $ui.RingNumber.Text = "$Done"
+            Set-Ring $ui ($Done / $state.StepNames.Count) "#1F4E79"
+        }
+    }
+
+    # Shows on the button itself that the click worked.
+    $confirm = {
+        param($Button, [string]$Text)
+        $before = $Button.Content
+        $Button.MinWidth = $Button.ActualWidth
+        $Button.Content = $Text
+        $Button.IsHitTestVisible = $false
+        $revert = New-Object System.Windows.Threading.DispatcherTimer
+        $revert.Interval = [TimeSpan]::FromMilliseconds(1600)
+        $revert.Tag = @{ Button = $Button; Content = $before }
+        $revert.Add_Tick({
+            param($timerObject)
+            $timerObject.Stop()
+            $timerObject.Tag.Button.Content = $timerObject.Tag.Content
+            $timerObject.Tag.Button.IsHitTestVisible = $true
+        })
+        $revert.Start()
     }
 
     $startScan = {
         $state.Report = $null
+        $state.StepsDone = 0
+        $ui.Steps.Children.Clear()
+        foreach ($name in $state.StepNames) { [void]$ui.Steps.Children.Add((New-StepView $name)) }
+        $ui.Steps.Visibility = "Visible"
+        $ui.FindingsPanel.Visibility = "Collapsed"
+        $ui.PassedPanel.Visibility = "Collapsed"
+        $ui.RingNumber.BeginAnimation([System.Windows.Controls.TextBlock]::TextProperty, $null)
+        $ui.RingNumber.Text = "0"
+        $ui.RingLabel.Text = "of $($state.StepNames.Count)"
+        Set-Ring $ui 0 "#1F4E79"
         & $setBusy $true
         $ui.Verdict.Text = "Scanning this PC"
         $ui.Facts.Text = "Starting"
@@ -1769,10 +2033,26 @@ function Show-SystemScannerGui {
         $passed = @($views | Where-Object { $_.Level -eq "Passed" })
         $state.PassedCount = $passed.Count
         $ui.Verdict.Text = Get-VerdictText -Report $state.Report
-        $ui.Facts.Text = Get-FactsText -Report $state.Report
+        $ui.Facts.Text = Get-FactsText -Report $state.Report -WithoutScore
+
+        $score = $state.Report.HealthScore
+        $color = switch ($state.Report.Overall) { "CRITICAL" { "#B3261E" } "WARNING" { "#C27A12" } "OK" { "#1D6B3E" } default { "#55616D" } }
+        $ui.RingLabel.Text = "of 100"
+        if ($null -eq $score) {
+            $ui.RingNumber.Text = "n/a"
+            Set-Ring $ui 0 $color
+        }
+        else {
+            Start-ScoreCount $ui.RingNumber $score 900
+            Set-Ring $ui ($score / 100) $color -Milliseconds 900
+        }
+        [System.Windows.Automation.AutomationProperties]::SetName($ui.RingValue, "Health score $(Format-HealthScore $score)")
+
+        $ui.Steps.Visibility = "Collapsed"
         $ui.Findings.ItemsSource = @($views | Where-Object { $_.Level -ne "Passed" })
+        if ($ui.Findings.Items.Count -gt 0) { $ui.FindingsPanel.Visibility = "Visible" }
+        Show-RowsInTurn $ui.Findings
         $ui.Passed.ItemsSource = $passed
-        $ui.Passed.Visibility = "Collapsed"
         $ui.PassedButton.Content = "Show $($passed.Count) passed checks"
         $ui.PassedButton.Visibility = "Visible"
         $ui.SectionList.ItemsSource = @(Get-ReportSectionNames -Report $state.Report)
@@ -1781,7 +2061,11 @@ function Show-SystemScannerGui {
 
     $timer.Add_Tick({
         if (-not $state.Handle.IsCompleted) {
-            if ($Script:ScannerConfig.CurrentSection) { $ui.Facts.Text = "Checking: $($Script:ScannerConfig.CurrentSection)" }
+            $current = $Script:ScannerConfig.CurrentSection
+            if ($current) {
+                $ui.Facts.Text = "Checking: $current"
+                & $showSteps ([array]::IndexOf($state.StepNames, $current))
+            }
             return
         }
 
@@ -1805,8 +2089,9 @@ function Show-SystemScannerGui {
     $ui.ScanButton.Add_Click({ & $startScan })
 
     $ui.PassedButton.Add_Click({
-        $show = $ui.Passed.Visibility -ne "Visible"
-        $ui.Passed.Visibility = if ($show) { "Visible" } else { "Collapsed" }
+        $show = $ui.PassedPanel.Visibility -ne "Visible"
+        $ui.PassedPanel.Visibility = if ($show) { "Visible" } else { "Collapsed" }
+        if ($show) { Show-RowsInTurn $ui.Passed }
         $ui.PassedButton.Content = if ($show) { "Hide passed checks" } else { "Show $($state.PassedCount) passed checks" }
     })
 
@@ -1820,6 +2105,7 @@ function Show-SystemScannerGui {
         try {
             $safe = [bool]$ui.SafeCheck.IsChecked
             [System.Windows.Clipboard]::SetText((Get-SummaryText -Report $state.Report -Anonymized:$safe))
+            & $confirm $ui.CopyButton "Copied"
             $ui.Notice.Text = if ($safe) { "Summary copied. Names and addresses are hidden, but read it before you share it." } else { "Summary copied. It may contain names and addresses." }
         }
         catch { $ui.Notice.Text = "The summary was not copied: $($_.Exception.Message)" }
@@ -1837,6 +2123,7 @@ function Show-SystemScannerGui {
             $format = [System.IO.Path]::GetExtension($dialog.FileName).TrimStart(".").ToUpperInvariant()
             if (@("HTML", "TXT", "JSON") -notcontains $format) { $format = @("HTML", "TXT", "JSON")[$dialog.FilterIndex - 1] }
             Write-ReportFile -Report $state.Report -Format $format -Path $dialog.FileName -Anonymized:$safe
+            & $confirm $ui.SaveButton "Saved"
             $ui.Notice.Text = "Saved to $($dialog.FileName)"
         }
         catch { $ui.Notice.Text = "The report was not saved: $($_.Exception.Message)" }
